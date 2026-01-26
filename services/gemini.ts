@@ -1,7 +1,8 @@
 
 import { GoogleGenAI, Modality, Type } from "@google/genai";
 
-const ai = new GoogleGenAI({ apiKey: process.env.API_KEY || '' });
+// Fix: Use process.env.API_KEY directly for initialization as per guidelines.
+const ai = new GoogleGenAI({ apiKey: process.env.API_KEY });
 
 export const getTTSAudio = async (text: string, voiceName: string): Promise<string | undefined> => {
   try {
@@ -48,7 +49,8 @@ export const analyzeReadingScore = async (expectedText: string, transcribedText:
       }
     });
 
-    return JSON.parse(response.text);
+    // Fix: Accessed .text as a property, which is the correct way to get generated text.
+    return JSON.parse(response.text || '{}');
   } catch (error) {
     console.error("Error analyzing score:", error);
     return {
