@@ -1,0 +1,7 @@
+{
+  "name": "Voxera",
+  "description": "Experience books in the author's own voice or your own cloned voice. Voxera transforms reading into an immersive, personal audio experience with real-time read-along scoring.",
+  "requestFramePermissions": [
+    "microphone"
+  ]
+}
