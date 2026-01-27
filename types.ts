@@ -1,6 +1,8 @@
 
 export enum OnboardingStep {
-  INTERCEPT = 'INTERCEPT',
+  LIBRARY = 'LIBRARY',
+  BOOK_DETAIL = 'BOOK_DETAIL',
+  INTERCEPT = 'INTERCEPT', // Landing/Marketing
   TEASER = 'TEASER',
   AUTH = 'AUTH',
   CAPTURE = 'CAPTURE',
@@ -13,12 +15,21 @@ export enum VoiceType {
   USER = 'USER'
 }
 
+export enum Theme {
+  DARK = 'DARK',
+  LIGHT = 'LIGHT'
+}
+
 export interface Book {
   id: string;
   title: string;
   author: string;
   cover: string;
   text: string;
+  description?: string;
+  genre?: string;
+  progress?: number;
+  isVoiceEnabled?: boolean;
 }
 
 export interface ScoreResult {

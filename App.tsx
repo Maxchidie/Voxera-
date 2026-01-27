@@ -1,21 +1,67 @@
 
-import React, { useState, useEffect, useRef, useCallback } from 'react';
-import { OnboardingStep, VoiceType, Book, ScoreResult } from './types';
+import React, { useState, useEffect, useRef, useCallback, useMemo } from 'react';
+import { OnboardingStep, VoiceType, Book, ScoreResult, Theme } from './types';
 import { getTTSAudio, decodeBase64Audio, decodeAudioData, analyzeReadingScore } from './services/gemini';
 import VoiceRecorder from './components/VoiceRecorder';
 
-const MOCK_BOOK: Book = {
-  id: '1',
-  title: 'The Alchemist',
-  author: 'Paulo Coelho',
-  cover: 'https://picsum.photos/400/600',
-  text: 'The boy name was Santiago. He arrived with his herd at an abandoned church just as night was falling. The roof had fallen in long ago, and a huge sycamore had grown on the spot where the sacristy had once stood.'
-};
+const MOCK_BOOKS: Book[] = [
+  {
+    id: '1',
+    title: 'The Alchemist',
+    author: 'Paulo Coelho',
+    cover: 'https://images.unsplash.com/photo-1544947950-fa07a98d237f?q=80&w=800&auto=format&fit=crop',
+    description: 'A global phenomenon, The Alchemist has been read and loved by over sixty-two million readers, becoming one of the best-selling books in history.',
+    genre: 'Fiction',
+    progress: 45,
+    isVoiceEnabled: true,
+    text: 'The boy name was Santiago. He arrived with his herd at an abandoned church just as night was falling. The roof had fallen in long ago, and a huge sycamore had grown on the spot where the sacristy had once stood. He decided to spend the night there. The sycamore seemed to have grown in the spot where the sacristy had once stood, and he decided to rest and see the stars through the open roof. It was a beautiful night, and the sheep were quiet. Santiago felt that the horizon was calling to him, even though he was just a simple shepherd with a small flock. The world was huge, and if he allowed the sheep to guide him, he would always discover new things.'
+  },
+  {
+    id: '2',
+    title: 'Atomic Habits',
+    author: 'James Clear',
+    cover: 'https://images.unsplash.com/photo-1589829085413-56de8ae18c73?q=80&w=800&auto=format&fit=crop',
+    description: 'No matter your goals, Atomic Habits offers a proven framework for improving every day.',
+    genre: 'Self-Help',
+    progress: 12,
+    isVoiceEnabled: true,
+    text: 'Success is the product of daily habits—not once-in-a-lifetime transformations. You should be far more concerned with your current trajectory than with your current results. Your outcomes are a lagging measure of your habits. Your net worth is a lagging measure of your financial habits. Your weight is a lagging measure of your eating habits. Your knowledge is a lagging measure of your learning habits. Your clutter is a lagging measure of your cleaning habits. You get what you repeat.'
+  },
+  {
+    id: '3',
+    title: 'Deep Work',
+    author: 'Cal Newport',
+    cover: 'https://images.unsplash.com/photo-1512820790803-83ca734da794?q=80&w=800&auto=format&fit=crop',
+    description: 'Deep work is the ability to focus without distraction on a cognitively demanding task.',
+    genre: 'Productivity',
+    progress: 0,
+    isVoiceEnabled: true,
+    text: 'Deep work is necessary to wring every last drop of value out of your current intellectual capacity. We now know from decades of cognitive science that focus is the key to high performance. Shifting your attention from one task to another creates attention residue. To produce at your peak level you need to work for extended periods with full concentration on a single task free from distraction.'
+  },
+  {
+    id: '4',
+    title: 'Man\'s Search for Meaning',
+    author: 'Viktor Frankl',
+    cover: 'https://images.unsplash.com/photo-1543003923-999264224531?q=80&w=800&auto=format&fit=crop',
+    description: 'Psychiatrist Viktor Frankl\'s memoir has riveted generations of readers with its descriptions of life in Nazi death camps.',
+    genre: 'Philosophy',
+    progress: 88,
+    isVoiceEnabled: true,
+    text: 'Everything can be taken from a man but one thing: the last of the human freedoms—to choose one’s attitude in any given set of circumstances, to choose one’s own way. When we are no longer able to change a situation, we are challenged to change ourselves. Between stimulus and response there is a space. In that space is our power to choose our response. In our response lies our growth and our freedom.'
+  }
+];
 
 const CLONE_TARGET_TEXT = "I agree to let Voxera clone my voice. This allows me to hear my favorite books read back in my own unique tone, enhancing my learning and focus. My voice is personal to me, and I trust Voxera to keep it secure and used only for my personal listening experience.";
 
+const SEEK_INTERVAL = 5;
+const REVEAL_TIMEOUT = 4000;
+const PREFS_TIMEOUT = 5000;
+
 const App: React.FC = () => {
-  const [step, setStep] = useState<OnboardingStep>(OnboardingStep.INTERCEPT);
+  const [step, setStep] = useState<OnboardingStep>(OnboardingStep.LIBRARY);
+  const [currentBook, setCurrentBook] = useState<Book | null>(null);
+  const [searchQuery, setSearchQuery] = useState('');
+  const [isSearchActive, setIsSearchActive] = useState(false);
   const [currentVoice, setCurrentVoice] = useState<VoiceType>(VoiceType.AUTHOR);
   const [isPlaying, setIsPlaying] = useState(false);
   const [currentWordIndex, setCurrentWordIndex] = useState(-1);
@@ -23,11 +69,30 @@ const App: React.FC = () => {
   const [isAnalyzing, setIsAnalyzing] = useState(false);
   const [userConsent, setUserConsent] = useState(false);
   const [userAudioBlob, setUserAudioBlob] = useState<Blob | null>(null);
+  const [isExpanded, setIsExpanded] = useState(false);
+  const [isControlsVisible, setIsControlsVisible] = useState(true);
+  const [isPrefsOpen, setIsPrefsOpen] = useState(false);
+
+  const [currentTheme, setCurrentTheme] = useState<Theme>(() => {
+    const saved = localStorage.getItem('voxera_theme');
+    if (saved) return saved as Theme;
+    return Theme.DARK;
+  });
+
+  const [isManuallyRevealed, setIsManuallyRevealed] = useState(false);
+  const [lastPlayedVoice, setLastPlayedVoice] = useState<VoiceType | null>(null);
   
   const audioContextRef = useRef<AudioContext | null>(null);
   const audioSourceRef = useRef<AudioBufferSourceNode | null>(null);
   const audioBufferRef = useRef<AudioBuffer | null>(null);
-  const timerRef = useRef<number | null>(null);
+  const animationFrameRef = useRef<number | null>(null);
+  const readerScrollRef = useRef<HTMLElement | null>(null);
+  const lastScrollY = useRef(0);
+  const revealTimeoutRef = useRef<number | null>(null);
+  const prefsTimeoutRef = useRef<number | null>(null);
+  
+  const pausedAtRef = useRef<number>(0);
+  const startTimeRef = useRef<number>(0);
   
   const recognitionRef = useRef<any>(null);
   const capturedTranscriptRef = useRef<string>("");
@@ -39,48 +104,126 @@ const App: React.FC = () => {
     return audioContextRef.current;
   }, []);
 
-  const playTTS = async (text: string, voice: VoiceType) => {
-    const voiceName = voice === VoiceType.AUTHOR ? 'Kore' : 'Puck'; 
-    const base64Audio = await getTTSAudio(text, voiceName);
-    
-    if (base64Audio) {
-      const ctx = getAudioContext();
-      const bytes = decodeBase64Audio(base64Audio);
-      const buffer = await decodeAudioData(bytes, ctx);
-      
-      stopAudio();
-      
-      const source = ctx.createBufferSource();
-      source.buffer = buffer;
-      source.connect(ctx.destination);
-      
-      source.onended = () => {
-        setIsPlaying(false);
-        setCurrentWordIndex(-1);
-        if (recognitionRef.current) recognitionRef.current.stop();
-      };
+  useEffect(() => {
+    localStorage.setItem('voxera_theme', currentTheme);
+    if (currentTheme === Theme.LIGHT) {
+      document.body.classList.add('light-mode');
+    } else {
+      document.body.classList.remove('light-mode');
+    }
+  }, [currentTheme]);
 
-      audioBufferRef.current = buffer;
-      audioSourceRef.current = source;
-      source.start();
-      setIsPlaying(true);
-      
-      const words = text.split(' ');
-      const avgWordDuration = buffer.duration / words.length;
-      
-      let index = 0;
-      const highlightTimer = window.setInterval(() => {
-        if (index < words.length) {
-          setCurrentWordIndex(index);
-          index++;
+  useEffect(() => {
+    if (step === OnboardingStep.READER && currentWordIndex !== -1 && readerScrollRef.current && !isManuallyRevealed) {
+      const activeWordElement = readerScrollRef.current.querySelector(`[data-word-index="${currentWordIndex}"]`);
+      if (activeWordElement) {
+        activeWordElement.scrollIntoView({ behavior: 'smooth', block: 'center' });
+      }
+    }
+  }, [currentWordIndex, step, isManuallyRevealed]);
+
+  useEffect(() => {
+    if (isPrefsOpen) {
+      if (prefsTimeoutRef.current) window.clearTimeout(prefsTimeoutRef.current);
+      prefsTimeoutRef.current = window.setTimeout(() => setIsPrefsOpen(false), PREFS_TIMEOUT);
+    }
+    return () => { if (prefsTimeoutRef.current) window.clearTimeout(prefsTimeoutRef.current); };
+  }, [isPrefsOpen]);
+
+  const clearRevealTimeout = () => {
+    if (revealTimeoutRef.current) {
+      window.clearTimeout(revealTimeoutRef.current);
+      revealTimeoutRef.current = null;
+    }
+  };
+
+  const revealControls = useCallback(() => {
+    if (!isPlaying) return;
+    setIsManuallyRevealed(true);
+    setIsControlsVisible(true);
+    clearRevealTimeout();
+    revealTimeoutRef.current = window.setTimeout(() => {
+      setIsManuallyRevealed(false);
+      if (isPlaying) setIsControlsVisible(false);
+    }, REVEAL_TIMEOUT);
+  }, [isPlaying]);
+
+  const handleReaderTap = (e: React.MouseEvent | React.TouchEvent) => {
+    if (isPrefsOpen) { setIsPrefsOpen(false); return; }
+    if (!isPlaying) return;
+    if ((e.target as HTMLElement).closest('.glass-panel')) return;
+    revealControls();
+  };
+
+  useEffect(() => {
+    const handleScroll = () => {
+      if (!readerScrollRef.current) return;
+      const currentScrollY = readerScrollRef.current.scrollTop;
+      if (isPlaying && !isManuallyRevealed) {
+        if (currentScrollY > lastScrollY.current && currentScrollY > 100) {
+          setIsControlsVisible(false);
         } else {
-          clearInterval(highlightTimer);
+          setIsControlsVisible(true);
         }
-      }, avgWordDuration * 1000);
-      
-      timerRef.current = highlightTimer;
+      }
+      lastScrollY.current = currentScrollY;
+    };
+    const container = readerScrollRef.current;
+    if (container) container.addEventListener('scroll', handleScroll);
+    return () => container?.removeEventListener('scroll', handleScroll);
+  }, [step, isPlaying, isManuallyRevealed]);
 
-      if (step === OnboardingStep.READER && 'webkitSpeechRecognition' in window) {
+  useEffect(() => {
+    if (!isPlaying) {
+      setIsControlsVisible(true);
+      setIsManuallyRevealed(false);
+      clearRevealTimeout();
+    }
+  }, [isPlaying]);
+
+  const updateHighlight = useCallback(() => {
+    if (!isPlaying || !audioBufferRef.current) return;
+    const ctx = getAudioContext();
+    const elapsed = ctx.currentTime - startTimeRef.current;
+    const duration = audioBufferRef.current.duration;
+    const words = currentBook?.text.split(' ') || [];
+    const progress = Math.min(elapsed / duration, 1);
+    const index = Math.floor(progress * words.length);
+    if (index !== currentWordIndex && index < words.length) setCurrentWordIndex(index);
+    if (progress < 1) animationFrameRef.current = requestAnimationFrame(updateHighlight);
+    else { setIsPlaying(false); setCurrentWordIndex(-1); pausedAtRef.current = 0; }
+  }, [isPlaying, currentWordIndex, getAudioContext, currentBook]);
+
+  useEffect(() => {
+    if (isPlaying) animationFrameRef.current = requestAnimationFrame(updateHighlight);
+    else if (animationFrameRef.current) cancelAnimationFrame(animationFrameRef.current);
+    return () => { if (animationFrameRef.current) cancelAnimationFrame(animationFrameRef.current); };
+  }, [isPlaying, updateHighlight]);
+
+  const startPlayback = async (voice: VoiceType, offset: number = 0) => {
+    if (!currentBook) return;
+    const ctx = getAudioContext();
+    if (!audioBufferRef.current || lastPlayedVoice !== voice) {
+      const voiceName = voice === VoiceType.AUTHOR ? 'Kore' : 'Puck';
+      const base64Audio = await getTTSAudio(currentBook.text, voiceName);
+      if (base64Audio) {
+        const bytes = decodeBase64Audio(base64Audio);
+        audioBufferRef.current = await decodeAudioData(bytes, ctx);
+      }
+    }
+    if (audioBufferRef.current) {
+      stopAudio(false);
+      const source = ctx.createBufferSource();
+      source.buffer = audioBufferRef.current;
+      source.connect(ctx.destination);
+      const startOffset = Math.max(0, Math.min(offset, audioBufferRef.current.duration));
+      source.start(0, startOffset);
+      startTimeRef.current = ctx.currentTime - startOffset;
+      pausedAtRef.current = startOffset;
+      audioSourceRef.current = source;
+      setIsPlaying(true);
+      setLastPlayedVoice(voice);
+      if (step === OnboardingStep.READER && 'webkitSpeechRecognition' in window && !recognitionRef.current) {
         const SpeechRecognition = (window as any).webkitSpeechRecognition;
         const recognition = new SpeechRecognition();
         recognition.continuous = true;
@@ -97,395 +240,505 @@ const App: React.FC = () => {
     }
   };
 
-  const playRawBlob = (blob: Blob) => {
-    stopAudio();
-    const url = URL.createObjectURL(blob);
-    const audio = new Audio(url);
-    audio.play();
-    setIsPlaying(true);
-    audio.onended = () => setIsPlaying(false);
-  };
-
-  const stopAudio = () => {
+  const stopAudio = (resetOffset: boolean = true) => {
     if (audioSourceRef.current) {
-      audioSourceRef.current.stop();
+      try { audioSourceRef.current.stop(); } catch (e) {}
       audioSourceRef.current = null;
     }
-    if (timerRef.current) {
-      clearInterval(timerRef.current);
-    }
+    if (animationFrameRef.current) cancelAnimationFrame(animationFrameRef.current);
+    if (resetOffset) { pausedAtRef.current = 0; setCurrentWordIndex(-1); }
+    else { pausedAtRef.current = getAudioContext().currentTime - startTimeRef.current; }
     setIsPlaying(false);
   };
 
-  const handleScoreAnalysis = async () => {
-    if (!capturedTranscriptRef.current) return;
-    setIsAnalyzing(true);
-    const result = await analyzeReadingScore(MOCK_BOOK.text, capturedTranscriptRef.current);
-    setScore(result);
-    setIsAnalyzing(false);
+  const playRawBlob = async (blob: Blob) => {
+    const ctx = getAudioContext();
+    const arrayBuffer = await blob.arrayBuffer();
+    const audioBuffer = await ctx.decodeAudioData(arrayBuffer);
+    
+    stopAudio(true);
+    const source = ctx.createBufferSource();
+    source.buffer = audioBuffer;
+    source.connect(ctx.destination);
+    source.start();
+    audioSourceRef.current = source;
+    setIsPlaying(true);
+    source.onended = () => setIsPlaying(false);
   };
 
-  // Helper for layered waveform
-  const renderLayeredWaveform = () => {
-    const bars = 40;
+  const handleScoreAnalysis = async () => {
+    if (!currentBook || !capturedTranscriptRef.current) return;
+    setIsAnalyzing(true);
+    try {
+      const result = await analyzeReadingScore(currentBook.text, capturedTranscriptRef.current);
+      setScore(result);
+      if (recognitionRef.current) {
+        recognitionRef.current.stop();
+        recognitionRef.current = null;
+      }
+    } catch (error) {
+      console.error("Score analysis failed:", error);
+    } finally {
+      setIsAnalyzing(false);
+    }
+  };
+
+  const handlePlayClick = () => {
+    if (isPlaying) stopAudio(false);
+    else {
+      const isVoiceSwitched = lastPlayedVoice !== null && lastPlayedVoice !== currentVoice;
+      const isFinished = currentWordIndex === -1 && pausedAtRef.current === 0;
+      if (isVoiceSwitched || isFinished) {
+        if (readerScrollRef.current) readerScrollRef.current.scrollTo({ top: 0, behavior: 'smooth' });
+        pausedAtRef.current = 0;
+        setCurrentWordIndex(-1);
+      }
+      startPlayback(currentVoice, pausedAtRef.current);
+    }
+  };
+
+  const handleSeek = (direction: 'forward' | 'backward') => {
+    if (isManuallyRevealed) revealControls();
+    if (!audioBufferRef.current) return;
+    const ctx = getAudioContext();
+    const currentOffset = isPlaying ? (ctx.currentTime - startTimeRef.current) : pausedAtRef.current;
+    const newOffset = direction === 'forward' 
+      ? Math.min(currentOffset + SEEK_INTERVAL, audioBufferRef.current.duration)
+      : Math.max(currentOffset - SEEK_INTERVAL, 0);
+    pausedAtRef.current = newOffset;
+    if (isPlaying) startPlayback(currentVoice, newOffset);
+    else {
+      const words = currentBook?.text.split(' ') || [];
+      const progress = newOffset / audioBufferRef.current.duration;
+      setCurrentWordIndex(Math.floor(progress * words.length));
+    }
+  };
+
+  const filteredBooks = useMemo(() => {
+    if (!searchQuery) return MOCK_BOOKS;
+    return MOCK_BOOKS.filter(b => 
+      b.title.toLowerCase().includes(searchQuery.toLowerCase()) || 
+      b.author.toLowerCase().includes(searchQuery.toLowerCase()) ||
+      b.genre?.toLowerCase().includes(searchQuery.toLowerCase())
+    );
+  }, [searchQuery]);
+
+  const renderWaveform = () => (
+    <div className="flex items-center space-x-1.5 h-6">
+      {[1, 2, 3, 4, 5, 6].map((i) => (
+        <div
+          key={i}
+          className={`w-1 rounded-full animate-bounce ${currentVoice === VoiceType.AUTHOR ? 'bg-cyan-400' : 'bg-violet-400'}`}
+          style={{
+            height: `${40 + Math.random() * 60}%`,
+            animationDelay: `${i * 0.1}s`,
+            animationDuration: '0.8s'
+          }}
+        ></div>
+      ))}
+    </div>
+  );
+
+  const renderLibrary = () => (
+    <div className={`min-h-screen pt-12 px-6 space-y-12 animate-in fade-in duration-700 overflow-x-hidden transition-colors duration-300`}>
+      <div className="flex items-center justify-between mb-8 max-w-5xl mx-auto">
+        <h1 className={`text-5xl font-black tracking-tighter ${currentTheme === Theme.LIGHT ? 'text-slate-900' : 'text-white'}`}>Library</h1>
+        <button 
+          onClick={() => setIsSearchActive(true)}
+          className={`p-4 rounded-full glass-panel !bg-black/5 hover:!bg-black/10 transition-glass ${currentTheme === Theme.LIGHT ? 'text-slate-800' : 'text-white'}`}
+        >
+          <svg className="w-6 h-6" fill="none" stroke="currentColor" viewBox="0 0 24 24"><path strokeLinecap="round" strokeLinejoin="round" strokeWidth="2.5" d="M21 21l-6-6m2-5a7 7 0 11-14 0 7 7 0 0114 0z"/></svg>
+        </button>
+      </div>
+
+      <section className="max-w-5xl mx-auto">
+        <div className="flex items-center justify-between mb-6">
+          <h2 className={`text-xl font-black uppercase tracking-widest opacity-60 ${currentTheme === Theme.LIGHT ? 'text-slate-700' : 'text-slate-400'}`}>Continue Reading</h2>
+        </div>
+        <div className="flex space-x-6 overflow-x-auto pb-6 scrollbar-hide">
+          {MOCK_BOOKS.filter(b => b.progress && b.progress > 0).map(book => (
+            <div 
+              key={book.id} 
+              onClick={() => { setCurrentBook(book); setStep(OnboardingStep.BOOK_DETAIL); }}
+              className="flex-shrink-0 w-64 group cursor-pointer"
+            >
+              <div className={`relative mb-4 aspect-[2/3] rounded-3xl overflow-hidden shadow-2xl glass-panel !border-white/5 group-hover:scale-105 transition-all duration-500`}>
+                <img src={book.cover} alt={book.title} className="w-full h-full object-cover" />
+                <div className="absolute inset-x-0 bottom-0 h-1.5 bg-black/20">
+                  <div className="h-full bg-cyan-400 shadow-[0_0_10px_rgba(34,211,238,0.8)]" style={{ width: `${book.progress}%` }}></div>
+                </div>
+              </div>
+              <h3 className={`font-black text-lg truncate ${currentTheme === Theme.LIGHT ? 'text-slate-900' : 'text-white'}`}>{book.title}</h3>
+              <p className={`text-sm font-bold opacity-40 uppercase tracking-wider ${currentTheme === Theme.LIGHT ? 'text-slate-700' : 'text-slate-400'}`}>{book.author}</p>
+            </div>
+          ))}
+        </div>
+      </section>
+
+      {['Recommended for You', 'Trending', 'New from Authors'].map(section => (
+        <section key={section} className="max-w-5xl mx-auto">
+          <h2 className={`text-xl font-black uppercase tracking-widest mb-6 opacity-60 ${currentTheme === Theme.LIGHT ? 'text-slate-700' : 'text-slate-400'}`}>{section}</h2>
+          <div className="flex space-x-6 overflow-x-auto pb-6 scrollbar-hide">
+            {MOCK_BOOKS.map(book => (
+              <div 
+                key={`${section}-${book.id}`} 
+                onClick={() => { setCurrentBook(book); setStep(OnboardingStep.BOOK_DETAIL); }}
+                className="flex-shrink-0 w-48 group cursor-pointer"
+              >
+                <div className={`relative mb-4 aspect-[2/3] rounded-2xl overflow-hidden shadow-xl glass-panel !border-white/5 group-hover:scale-105 transition-all duration-500`}>
+                  <img src={book.cover} alt={book.title} className="w-full h-full object-cover" />
+                  {book.isVoiceEnabled && (
+                    <div className="absolute top-3 right-3 p-2 rounded-full glass-panel !bg-black/40 !border-white/10">
+                      <svg className="w-3 h-3 text-cyan-400" fill="currentColor" viewBox="0 0 20 20"><path d="M9.383 3.076A1 1 0 0110 4v12a1 1 0 01-1.707.707L4.586 13H2a1 1 0 01-1-1V8a1 1 0 011-1h2.586l3.707-3.707a1 1 0 011.09-.217zM14.657 2.929a1 1 0 011.414 0A9.972 9.972 0 0119 10a9.972 9.972 0 01-2.929 7.071 1 1 0 01-1.414-1.414A7.971 7.971 0 0017 10c0-2.21-.894-4.208-2.343-5.657a1 1 0 010-1.414zm-2.829 2.828a1 1 0 011.415 0A5.983 5.983 0 0115 10a5.984 5.984 0 01-1.757 4.243 1 1 0 01-1.415-1.415A3.984 3.984 0 0013 10a3.983 3.983 0 00-1.172-2.828 1 1 0 010-1.415z"/></svg>
+                    </div>
+                  )}
+                </div>
+                <h3 className={`font-black text-base truncate ${currentTheme === Theme.LIGHT ? 'text-slate-900' : 'text-white'}`}>{book.title}</h3>
+                <p className={`text-xs font-bold opacity-40 uppercase tracking-wider ${currentTheme === Theme.LIGHT ? 'text-slate-700' : 'text-slate-400'}`}>{book.author}</p>
+              </div>
+            ))}
+          </div>
+        </section>
+      ))}
+
+      <div className={`fixed inset-0 z-[200] transition-all duration-700 ${isSearchActive ? 'opacity-100 pointer-events-auto' : 'opacity-0 pointer-events-none'}`}>
+        <div className={`absolute inset-0 backdrop-blur-3xl ${currentTheme === Theme.LIGHT ? 'bg-white/95' : 'bg-black/95'}`}></div>
+        <div className="relative h-full max-w-4xl mx-auto flex flex-col pt-12 px-6">
+          <div className="flex items-center space-x-6 mb-12">
+            <button 
+              onClick={() => { setIsSearchActive(false); setSearchQuery(''); }}
+              className={`p-4 rounded-full glass-panel !bg-black/5 hover:!bg-black/10 transition-glass ${currentTheme === Theme.LIGHT ? 'text-slate-800' : 'text-white'}`}
+            >
+              <svg className="w-6 h-6" fill="none" stroke="currentColor" viewBox="0 0 24 24"><path strokeLinecap="round" strokeLinejoin="round" strokeWidth="2.5" d="M15 19l-7-7 7-7"/></svg>
+            </button>
+            <input 
+              autoFocus
+              value={searchQuery}
+              onChange={(e) => setSearchQuery(e.target.value)}
+              placeholder="Search books..."
+              className={`flex-1 bg-transparent text-4xl font-black tracking-tighter border-none focus:ring-0 placeholder:opacity-20 ${currentTheme === Theme.LIGHT ? 'text-slate-900' : 'text-white'}`}
+            />
+          </div>
+          <div className="flex-1 overflow-y-auto space-y-8 pb-20 scrollbar-hide">
+            {filteredBooks.map(book => (
+              <div 
+                key={`search-${book.id}`} 
+                onClick={() => { setCurrentBook(book); setStep(OnboardingStep.BOOK_DETAIL); setIsSearchActive(false); setSearchQuery(''); }}
+                className="flex items-center space-x-8 group cursor-pointer"
+              >
+                <img src={book.cover} alt={book.title} className="w-20 h-28 object-cover rounded-xl shadow-lg group-hover:scale-105 transition-transform" />
+                <div>
+                  <h3 className={`text-2xl font-black tracking-tight ${currentTheme === Theme.LIGHT ? 'text-slate-900' : 'text-white'}`}>{book.title}</h3>
+                  <p className="font-bold opacity-40 uppercase tracking-widest text-[10px] mb-2">{book.author}</p>
+                </div>
+              </div>
+            ))}
+          </div>
+        </div>
+      </div>
+    </div>
+  );
+
+  const renderBookDetail = () => {
+    if (!currentBook) return null;
     return (
-      <div className="flex items-end justify-center space-x-1 h-12 w-full opacity-60">
-        {[...Array(bars)].map((_, i) => (
-          <div 
-            key={i} 
-            className={`w-1 rounded-full transition-all duration-300 ${currentVoice === VoiceType.AUTHOR ? 'bg-cyan-400' : 'bg-violet-400'}`}
-            style={{ 
-              height: isPlaying ? `${Math.random() * 100}%` : '4px',
-              animation: isPlaying ? `wave ${0.5 + Math.random()}s ease-in-out infinite` : 'none',
-              animationDelay: `${i * 0.05}s`,
-              boxShadow: isPlaying ? `0 0 8px ${currentVoice === VoiceType.AUTHOR ? '#22d3ee' : '#a78bfa'}` : 'none'
-            }}
-          />
-        ))}
+      <div className={`min-h-screen animate-in slide-in-from-right-12 duration-700 pb-20 overflow-x-hidden transition-colors duration-300`}>
+        <div className="relative h-[45vh] w-full overflow-hidden">
+          <img src={currentBook.cover} className="w-full h-full object-cover blur-2xl opacity-20 scale-125" alt="Blur" />
+          <div className={`absolute inset-0 bg-gradient-to-t ${currentTheme === Theme.LIGHT ? 'from-[#FAF9F7]' : 'from-[#020617]'} to-transparent`}></div>
+          <button 
+            onClick={() => setStep(OnboardingStep.LIBRARY)}
+            className={`absolute top-8 left-6 p-4 rounded-full glass-panel !bg-black/10 hover:!bg-black/20 ${currentTheme === Theme.LIGHT ? 'text-slate-800' : 'text-white'} z-10`}
+          >
+            <svg className="w-6 h-6" fill="none" stroke="currentColor" viewBox="0 0 24 24"><path strokeLinecap="round" strokeLinejoin="round" strokeWidth="2.5" d="M15 19l-7-7 7-7"/></svg>
+          </button>
+          <div className="absolute bottom-0 left-1/2 -translate-x-1/2 translate-y-1/2 w-64 aspect-[2/3] rounded-3xl overflow-hidden shadow-[0_40px_100px_rgba(0,0,0,0.4)] z-20">
+            <img src={currentBook.cover} className="w-full h-full object-cover" alt={currentBook.title} />
+          </div>
+        </div>
+
+        <div className="mt-48 px-6 max-w-2xl mx-auto text-center space-y-10">
+          <div>
+            <span className="text-[10px] font-black text-cyan-400 uppercase tracking-[0.5em] mb-4 block">Voxera Original</span>
+            <h1 className={`text-5xl font-black tracking-tighter mb-2 ${currentTheme === Theme.LIGHT ? 'text-slate-900' : 'text-white'}`}>{currentBook.title}</h1>
+            <p className="text-xl font-bold opacity-40 tracking-widest uppercase">{currentBook.author}</p>
+          </div>
+
+          <div className="flex items-center justify-center space-x-6">
+            <div className="flex flex-col items-center">
+              <span className="text-[10px] font-black uppercase opacity-30 tracking-widest mb-1">Genre</span>
+              <span className="font-bold">{currentBook.genre}</span>
+            </div>
+            <div className={`w-px h-8 ${currentTheme === Theme.LIGHT ? 'bg-black/5' : 'bg-white/10'}`}></div>
+            <div className="flex flex-col items-center">
+              <span className="text-[10px] font-black uppercase opacity-30 tracking-widest mb-1">Voice</span>
+              <span className="font-bold text-cyan-400">Available</span>
+            </div>
+          </div>
+
+          <p className={`${currentTheme === Theme.LIGHT ? 'text-slate-700' : 'text-slate-400'} leading-relaxed font-medium`}>
+            {currentBook.description}
+          </p>
+
+          <div className="flex flex-col space-y-4 pt-8">
+            <button 
+              onClick={() => { setStep(OnboardingStep.READER); setCurrentVoice(VoiceType.AUTHOR); startPlayback(VoiceType.AUTHOR); }}
+              className="w-full py-7 bg-cyan-500 text-black rounded-[2.5rem] font-black text-xl shadow-[0_20px_60px_rgba(34,211,238,0.4)] uppercase tracking-[0.4em] active:scale-95 transition-all"
+            >
+              Read & Listen
+            </button>
+            <button 
+              onClick={() => { setStep(OnboardingStep.INTERCEPT); }}
+              className={`w-full py-6 glass-panel rounded-[2rem] font-black text-sm uppercase tracking-[0.3em] hover:bg-white/5 transition-all ${currentTheme === Theme.LIGHT ? 'text-slate-900' : 'text-white'}`}
+            >
+              Clone My Identity
+            </button>
+          </div>
+        </div>
       </div>
     );
   };
 
-  const renderIntercept = () => (
-    <div className="flex flex-col items-center justify-center min-h-screen px-6 text-center relative overflow-hidden">
-      {/* Parallax Background Element */}
-      <div className="absolute top-1/4 -left-20 w-80 h-80 bg-cyan-600/10 rounded-full blur-[100px] animate-pulse pointer-events-none"></div>
-      <div className="absolute bottom-1/4 -right-20 w-80 h-80 bg-violet-600/10 rounded-full blur-[100px] animate-pulse pointer-events-none" style={{ animationDelay: '2s' }}></div>
-
-      <div className="z-10 animate-in fade-in zoom-in duration-1000">
-        <div className="mb-12 p-3 glass-panel rounded-[2.5rem] inline-block shadow-2xl animate-float !overflow-visible">
-          <div className="rounded-[1.8rem] overflow-hidden">
-            <img src={MOCK_BOOK.cover} alt="Cover" className="w-56 h-80 object-cover" />
+  const renderReader = () => (
+    <div className={`flex flex-col h-screen overflow-hidden transition-colors duration-400`}>
+      <header className={`fixed top-0 left-0 right-0 z-50 px-6 py-4 transition-all duration-500 flex items-center justify-between ${isControlsVisible ? 'translate-y-0 opacity-100' : '-translate-y-full opacity-0'}`}>
+        <div className="flex items-center space-x-4">
+          <button onClick={() => setStep(OnboardingStep.BOOK_DETAIL)} className={`p-2 rounded-full glass-panel !bg-black/5 hover:!bg-black/10 transition-glass ${currentTheme === Theme.LIGHT ? 'text-slate-800' : 'text-white/70'}`}>
+             <svg className="w-5 h-5" fill="none" stroke="currentColor" viewBox="0 0 24 24" strokeWidth="2.5"><path strokeLinecap="round" strokeLinejoin="round" d="M15 19l-7-7 7-7" /></svg>
+          </button>
+          <div className="flex flex-col">
+            <span className={`text-xs font-black uppercase tracking-[0.2em] opacity-50`}>{currentBook?.title}</span>
+            <span className={`text-[10px] font-bold uppercase tracking-[0.1em] opacity-30`}>Identity Session</span>
           </div>
-          <div className="absolute -bottom-2 -right-3 bg-cyan-400 text-black px-4 py-1.5 rounded-full text-[10px] font-black uppercase tracking-[0.2em] shadow-[0_0_20px_rgba(34,211,238,0.7)] z-20">New Release</div>
         </div>
-        
-        <div className="space-y-4 mb-12">
-          <h1 className="text-7xl font-black tracking-tighter text-white neon-glow-cyan">Voxera</h1>
-          <p className="text-xl text-slate-400 font-light italic max-w-sm mx-auto leading-relaxed">Identity-to-Voice: Experience any literature in your own signature tone.</p>
+        <button onClick={() => setIsPrefsOpen(true)} className={`p-2 rounded-full glass-panel !bg-black/5 hover:!bg-black/10 transition-glass flex items-center justify-center w-10 h-10 ${currentTheme === Theme.LIGHT ? 'text-slate-900' : 'text-white'}`}>
+          <span className="font-serif font-bold text-lg leading-none">Aa</span>
+        </button>
+      </header>
+
+      <main 
+        ref={readerScrollRef} 
+        onClick={handleReaderTap}
+        onTouchStart={handleReaderTap}
+        className={`flex-1 overflow-y-auto px-6 md:px-12 py-32 max-w-4xl mx-auto w-full scroll-smooth scrollbar-hide transition-colors duration-400`}
+        style={{ backgroundColor: currentTheme === Theme.LIGHT ? 'var(--bg-surface)' : 'var(--bg-primary)' }}
+      >
+        <div className="text-4xl md:text-5xl lg:text-6xl leading-[1.7] font-serif transition-all duration-1000">
+          {(currentBook?.text || "").split(' ').map((word, i) => (
+            <span 
+              key={i} 
+              data-word-index={i}
+              className={`mr-4 mb-4 inline-block transition-all duration-500 cursor-default ${i === currentWordIndex ? (currentVoice === VoiceType.AUTHOR ? 'word-active-cyan' : 'word-active-violet') : 'opacity-20 font-light'} ${score?.missedWords.includes(word.replace(/[.,]/g, "").toLowerCase()) ? 'decoration-rose-500/30 decoration-wavy underline underline-offset-8' : ''}`}
+            >
+              {word}
+            </span>
+          ))}
         </div>
-        
-        <div className="space-y-4 w-full max-w-sm mx-auto">
-          <button 
-            onClick={() => { setStep(OnboardingStep.TEASER); playTTS(MOCK_BOOK.text, VoiceType.AUTHOR); }}
-            className="w-full py-6 glass-panel text-cyan-400 rounded-2xl font-black text-lg hover:bg-white/5 transition-all flex items-center justify-center space-x-3 group active:scale-95"
-          >
-            <svg className="w-6 h-6 group-hover:scale-110 transition-transform" fill="currentColor" viewBox="0 0 20 20"><path fillRule="evenodd" d="M10 18a8 8 0 100-16 8 8 0 000 16zM9.555 7.168A1 1 0 008 8v4a1 1 0 001.555.832l3-2a1 1 0 000-1.664l-3-2z" clipRule="evenodd" /></svg>
-            <span className="neon-glow-cyan tracking-widest uppercase text-sm">Preview Author</span>
-          </button>
-          <button 
-            onClick={() => setStep(OnboardingStep.AUTH)}
-            className="w-full py-6 glass-panel text-violet-400 border-violet-500/20 rounded-2xl font-black text-lg hover:bg-white/5 transition-all flex items-center justify-center space-x-3 group active:scale-95"
-          >
-            <svg className="w-6 h-6 group-hover:scale-110 transition-transform" fill="currentColor" viewBox="0 0 20 20"><path fillRule="evenodd" d="M7 4a3 3 0 016 0v4a3 3 0 11-6 0V4zm4 10.93A7.001 7.001 0 0017 8a1 1 0 10-2 0A5 5 0 015 8a1 1 0 00-2 0 7.001 7.001 0 006 6.93V17H6a1 1 0 100 2h8a1 1 0 100-2h-3v-2.07z" clipRule="evenodd" /></svg>
-            <span className="neon-glow-violet tracking-widest uppercase text-sm">Clone My Identity</span>
-          </button>
+        <div className="h-96 md:h-80"></div>
+      </main>
+
+      <div className={`fixed inset-0 z-[110] transition-all duration-500 ${isPrefsOpen ? 'opacity-100 pointer-events-auto' : 'opacity-0 pointer-events-none'}`}>
+        <div className="absolute inset-0 bg-black/30 backdrop-blur-sm" onClick={() => setIsPrefsOpen(false)}></div>
+        <div className={`absolute bottom-0 left-0 right-0 glass-panel rounded-t-[2.5rem] p-8 border-t border-white/5 transition-transform duration-500 ease-[cubic-bezier(0.23,1,0.32,1)] max-h-[35vh] flex flex-col ${isPrefsOpen ? 'translate-y-0' : 'translate-y-full'} ${currentTheme === Theme.LIGHT ? '!bg-[#FAF9F7]/95 !border-black/5 text-slate-900' : '!bg-black/90 text-white'}`}>
+          <div className={`w-12 h-1.5 rounded-full mx-auto mb-6 ${currentTheme === Theme.LIGHT ? 'bg-slate-300' : 'bg-white/10'}`}></div>
+          <div className="max-w-md mx-auto w-full space-y-8">
+            <h3 className={`text-center text-sm font-bold uppercase tracking-[0.3em] opacity-40`}>Reading Preferences</h3>
+            <div className="space-y-4">
+              <p className="text-[10px] font-black uppercase tracking-widest opacity-60">Theme</p>
+              <div className={`flex p-1 rounded-2xl ${currentTheme === Theme.LIGHT ? 'bg-black/5' : 'bg-white/5'}`}>
+                <button onClick={() => { setCurrentTheme(Theme.DARK); setIsPrefsOpen(false); }} className={`flex-1 py-3 rounded-xl flex items-center justify-center space-x-2 transition-all ${currentTheme === Theme.DARK ? 'bg-slate-900 text-white shadow-xl' : 'opacity-40 hover:opacity-100'}`}>
+                  <span className="text-xl">🌙</span><span className="text-xs font-black uppercase tracking-wider">Dark</span>
+                </button>
+                <button onClick={() => { setCurrentTheme(Theme.LIGHT); setIsPrefsOpen(false); }} className={`flex-1 py-3 rounded-xl flex items-center justify-center space-x-2 transition-all ${currentTheme === Theme.LIGHT ? 'bg-white text-slate-900 shadow-xl' : 'opacity-40 hover:opacity-100'}`}>
+                  <span className="text-xl">☀️</span><span className="text-xs font-black uppercase tracking-wider">Light</span>
+                </button>
+              </div>
+            </div>
+          </div>
         </div>
+      </div>
+
+      <div onClick={(e) => e.stopPropagation()} className={`fixed bottom-8 md:bottom-12 left-1/2 -translate-x-1/2 z-50 transition-all duration-700 ease-[cubic-bezier(0.23,1,0.32,1)] ${isControlsVisible ? 'translate-y-0 opacity-100 scale-100' : 'translate-y-64 opacity-0 scale-90'}`}>
+        <div className={`glass-panel h-auto md:h-32 px-6 md:px-14 py-6 md:py-0 rounded-[3rem] md:rounded-full flex flex-col md:flex-row items-center justify-center space-y-6 md:space-y-0 md:space-x-12 backdrop-blur-3xl w-[calc(100vw-3rem)] md:w-auto md:min-w-[720px] ${currentTheme === Theme.LIGHT ? '!bg-[#FFF9F0]/60 !border-black/5' : ''}`}>
+          <div className="flex items-center justify-between w-full md:w-auto md:space-x-12">
+            <div className={`flex items-center rounded-full p-2 border ${currentTheme === Theme.LIGHT ? 'bg-black/5 border-black/5' : 'bg-white/5 border-white/5'} order-1 md:order-none`}>
+              <button onClick={() => { setCurrentVoice(VoiceType.AUTHOR); isManuallyRevealed && revealControls(); }} className={`w-12 h-12 md:w-12 md:h-12 rounded-full flex items-center justify-center transition-all ${currentVoice === VoiceType.AUTHOR ? 'bg-cyan-500 text-black shadow-lg shadow-cyan-500/30' : 'opacity-40 hover:opacity-100'}`}>
+                <svg className="w-6 h-6" fill="currentColor" viewBox="0 0 20 20"><path d="M10 2a8 8 0 100 16 8 8 0 000-16zm1 11H9v-2h2v2zm0-4H9V5h2v4z"/></svg>
+              </button>
+              <button 
+                onClick={() => { 
+                  if (!userAudioBlob) setStep(OnboardingStep.INTERCEPT); 
+                  else { setCurrentVoice(VoiceType.USER); isManuallyRevealed && revealControls(); }
+                }} 
+                className={`w-12 h-12 md:w-12 md:h-12 rounded-full flex items-center justify-center transition-all ${currentVoice === VoiceType.USER ? 'bg-violet-600 text-white shadow-lg shadow-violet-600/30' : 'opacity-40 hover:opacity-100'}`}
+              >
+                <svg className="w-6 h-6" fill="currentColor" viewBox="0 0 20 20"><path d="M10 9a3 3 0 100-6 3 3 0 000 6zm-7 9a7 7 0 1114 0H3z"/></svg>
+              </button>
+            </div>
+            <button onClick={handlePlayClick} className={`flex-shrink-0 w-20 h-20 md:w-24 md:h-24 rounded-full flex items-center justify-center transition-all active:scale-90 hover:scale-105 order-2 md:order-none ${currentVoice === VoiceType.AUTHOR ? 'bg-cyan-500 text-black shadow-cyan-500/40' : 'bg-violet-600 text-white shadow-violet-600/40'}`}>
+              {isPlaying ? <svg className="w-10 h-10 md:w-12 md:h-12" fill="currentColor" viewBox="0 0 20 20"><path fillRule="evenodd" d="M18 10a8 8 0 11-16 0 8 8 0 0116 0zM7 8a1 1 0 012 0v4a1 1 0 11-2 0V8zm5-1a1 1 0 01-1 1v4a1 1 0 102 0V8a1 1 0 00-1-1z" clipRule="evenodd"/></svg> : <svg className="w-10 h-10 md:w-12 md:h-12" fill="currentColor" viewBox="0 0 20 20"><path fillRule="evenodd" d="M10 18a8 8 0 100-16 8 8 0 000 16zM9.555 7.168A1 1 0 008 8v4a1 1 0 001.555.832l3-2a1 1 0 000-1.664l-3-2z" clipRule="evenodd"/></svg>}
+            </button>
+            <button onClick={() => { setIsExpanded(true); isManuallyRevealed && revealControls(); }} className={`p-4 md:p-5 rounded-full hover:bg-black/5 transition-colors order-3 md:order-none opacity-40 hover:opacity-100`}>
+              <svg className="w-8 h-8 md:w-10 md:h-10" fill="none" stroke="currentColor" viewBox="0 0 24 24"><path strokeLinecap="round" strokeLinejoin="round" strokeWidth="2.5" d="M5 12h.01M12 12h.01M19 12h.01M6 12a1 1 0 11-2 0 1 1 0 012 0zm7 0a1 1 0 11-2 0 1 1 0 012 0zm7 0a1 1 0 11-2 0 1 1 0 012 0z"/></svg>
+            </button>
+          </div>
+          <div className="flex items-center justify-center space-x-12 md:space-x-12 w-full md:w-auto">
+            <button onClick={() => handleSeek('backward')} className={`p-4 md:p-3 rounded-full hover:bg-black/5 transition-colors active:scale-90 opacity-40 hover:opacity-100`}>
+              <svg className="w-10 h-10 md:w-8 md:h-8" fill="none" stroke="currentColor" viewBox="0 0 24 24" strokeWidth="2"><path strokeLinecap="round" strokeLinejoin="round" d="M12.066 11.2a1 1 0 000 1.6l5.334 4A1 1 0 0019 16V8a1 1 0 00-1.6-.8l-5.334 4zM4.066 11.2a1 1 0 000 1.6l5.334 4A1 1 0 0011 16V8a1 1 0 00-1.6-.8l-5.334 4z"/></svg>
+            </button>
+            <div className="hidden lg:flex flex-col items-center justify-center min-w-[120px]">
+              {isPlaying ? renderWaveform() : <div className={`text-[12px] font-black uppercase tracking-[0.25em] opacity-20`}>{pausedAtRef.current > 0 ? 'Paused' : 'Ready'}</div>}
+            </div>
+            <button onClick={() => handleSeek('forward')} className={`p-4 md:p-3 rounded-full hover:bg-black/5 transition-colors active:scale-90 opacity-40 hover:opacity-100`}>
+              <svg className="w-10 h-10 md:w-8 md:h-8" fill="none" stroke="currentColor" viewBox="0 0 24 24" strokeWidth="2"><path strokeLinecap="round" strokeLinejoin="round" d="M11.933 12.8a1 1 0 000-1.6l-5.334-4A1 1 0 005 8v8a1 1 0 001.6.8l5.334-4zM19.933 12.8a1 1 0 000-1.6l-5.334-4A1 1 0 0013 8v8a1 1 0 001.6.8l5.334-4z"/></svg>
+            </button>
+          </div>
+        </div>
+      </div>
+
+      <div className={`fixed inset-0 z-[100] transition-all duration-700 overflow-hidden ${isExpanded ? 'opacity-100 pointer-events-auto' : 'opacity-0 pointer-events-none'}`}>
+        <div className="absolute inset-0 bg-black/60 backdrop-blur-sm" onClick={() => setIsExpanded(false)}></div>
+        <div className={`absolute bottom-0 left-0 right-0 glass-panel !bg-[#020617]/90 backdrop-blur-3xl rounded-t-[3rem] p-10 border-t border-white/5 transition-transform duration-700 ease-[cubic-bezier(0.23,1,0.32,1)] ${isExpanded ? 'translate-y-0' : 'translate-y-full'}`}>
+          <div className="w-12 h-1.5 bg-white/10 rounded-full mx-auto mb-8 cursor-pointer" onClick={() => setIsExpanded(false)}></div>
+          <div className="max-w-xl mx-auto space-y-12">
+            <div className="flex items-center justify-between">
+              <div className="space-y-1">
+                <h3 className="text-2xl font-black text-white italic tracking-tighter">Session Hub</h3>
+                <p className="text-[10px] font-bold text-white/30 uppercase tracking-[0.3em]">Identity & Narrative Config</p>
+              </div>
+              <button onClick={() => { stopAudio(true); handleScoreAnalysis(); setIsExpanded(false); }} className="px-6 py-2 rounded-full bg-rose-600 text-white text-[11px] font-black uppercase tracking-widest shadow-xl shadow-rose-600/20 active:scale-95 transition-all">Analyze Flow</button>
+            </div>
+            <div className="flex justify-center pt-4">
+              <button onClick={() => setIsExpanded(false)} className="text-[11px] font-black text-white/30 uppercase tracking-[0.5em] hover:text-white transition-colors">Return to Reader</button>
+            </div>
+          </div>
+        </div>
+      </div>
+    </div>
+  );
+
+  const renderIntercept = () => (
+    <div className={`min-h-screen flex flex-col items-center justify-center px-6 text-center space-y-12 animate-in fade-in duration-1000 ${currentTheme === Theme.LIGHT ? 'bg-[#FAF9F7]' : 'bg-[#020617]'}`}>
+      <div className="space-y-4">
+        <h1 className={`text-6xl font-black tracking-tighter ${currentTheme === Theme.LIGHT ? 'text-slate-900' : 'text-white'}`}>Your voice, <span className="text-cyan-400">their words.</span></h1>
+        <p className={`text-xl max-w-lg mx-auto ${currentTheme === Theme.LIGHT ? 'text-slate-600' : 'text-slate-400'}`}>Experience literature like never before. Clone your voice and have it read your favorite books back to you.</p>
+      </div>
+      <div className="flex flex-col space-y-4 w-full max-w-xs">
+        <button 
+          onClick={() => setStep(OnboardingStep.TEASER)}
+          className="px-12 py-6 bg-cyan-500 text-black rounded-full font-black text-xl hover:scale-105 active:scale-95 transition-all shadow-2xl shadow-cyan-500/20"
+        >
+          Begin Synthesis
+        </button>
+        <button 
+          onClick={() => setStep(OnboardingStep.LIBRARY)}
+          className={`py-4 rounded-full font-bold opacity-40 hover:opacity-100 transition-opacity ${currentTheme === Theme.LIGHT ? 'text-slate-900' : 'text-white'}`}
+        >
+          Return to Library
+        </button>
       </div>
     </div>
   );
 
   const renderTeaser = () => (
-    <div className="flex flex-col items-center justify-center min-h-screen px-6 animate-in slide-in-from-bottom duration-700">
-      <div className="w-full max-w-lg">
-        <div className="glass-panel p-10 rounded-[3rem] mb-10 relative shadow-2xl">
-          <div className="flex items-center space-x-8 mb-10">
-            <img src={MOCK_BOOK.cover} className="w-24 h-32 object-cover rounded-2xl shadow-2xl border border-white/5" alt="Cover" />
-            <div className="space-y-2">
-              <div className="flex items-center space-x-2">
-                <span className="bg-cyan-500/10 text-cyan-300 text-[10px] px-3 py-1 rounded-full font-black uppercase tracking-[0.2em] border border-cyan-500/20">Verified Identity</span>
-              </div>
-              <h1 className="text-3xl font-black text-white leading-tight">{MOCK_BOOK.title}</h1>
-              <p className="text-slate-500 font-bold uppercase tracking-widest text-[10px]">Narration by {MOCK_BOOK.author}</p>
-            </div>
-          </div>
-
-          <div className="min-h-[220px] flex flex-wrap content-start">
-            {MOCK_BOOK.text.split(' ').map((word, i) => (
-              <span 
-                key={i} 
-                className={`mr-3 mb-3 text-2xl transition-all duration-300 ${i === currentWordIndex ? 'word-glow-cyan' : 'text-slate-400 opacity-20 font-light'}`}
-              >
-                {word}
-              </span>
-            ))}
-          </div>
-          
-          <div className="mt-8">
-             {renderLayeredWaveform()}
-          </div>
-        </div>
-
-        <div className="flex flex-col space-y-4">
-          <button 
-            onClick={() => { stopAudio(); setStep(OnboardingStep.AUTH); }}
-            className="w-full py-6 bg-cyan-500 text-black rounded-3xl font-black text-xl shadow-[0_0_40px_rgba(34,211,238,0.3)] hover:scale-[1.02] active:scale-95 transition-all uppercase tracking-widest"
-          >
-            Continue Journey
-          </button>
-          <button 
-            onClick={() => { stopAudio(); setStep(OnboardingStep.CAPTURE); }}
-            className="w-full py-5 glass-panel text-slate-400 rounded-3xl font-bold text-lg hover:bg-white/5 transition-all"
-          >
-            Use My Own Voice
-          </button>
-        </div>
+    <div className={`min-h-screen flex flex-col items-center justify-center px-6 text-center space-y-12 animate-in slide-in-from-bottom-12 duration-700 ${currentTheme === Theme.LIGHT ? 'bg-[#FAF9F7]' : 'bg-[#020617]'}`}>
+      <div className="w-24 h-24 bg-violet-600 rounded-3xl flex items-center justify-center shadow-2xl shadow-violet-600/40">
+        <svg className="w-12 h-12 text-white" fill="none" stroke="currentColor" viewBox="0 0 24 24"><path strokeLinecap="round" strokeLinejoin="round" strokeWidth="2.5" d="M19 11a7 7 0 01-7 7m0 0a7 7 0 01-7-7m7 7v4m0 0H8m4 0h4m-4-8a3 3 0 01-3-3V5a3 3 0 116 0v6a3 3 0 01-3 3z"/></svg>
       </div>
+      <div className="space-y-2">
+        <h2 className={`text-4xl font-black tracking-tight ${currentTheme === Theme.LIGHT ? 'text-slate-900' : 'text-white'}`}>Identity Synthesis</h2>
+        <p className="text-slate-500 uppercase tracking-[0.4em] text-[10px] font-black">Powered by Gemini Ultra</p>
+      </div>
+      <p className={`max-w-sm ${currentTheme === Theme.LIGHT ? 'text-slate-600' : 'text-slate-400'}`}>We need a short sample of your voice to create your unique acoustic fingerprint. This process is secure and happens entirely on-device.</p>
+      <button 
+        onClick={() => setStep(OnboardingStep.AUTH)}
+        className="w-full max-w-xs py-5 bg-violet-600 text-white rounded-2xl font-black text-lg shadow-xl shadow-violet-600/20 active:scale-95 transition-all"
+      >
+        Continue to Capture
+      </button>
     </div>
   );
 
   const renderAuth = () => (
-    <div className="flex flex-col items-center justify-center min-h-screen px-6 animate-in fade-in duration-1000">
-      <div className="w-full max-sm text-center">
-        <div className="mb-14 relative group">
-          <div className="w-28 h-28 glass-panel rounded-[2.5rem] flex items-center justify-center mx-auto relative z-10 text-violet-400 border-violet-500/30 group-hover:scale-105 transition-transform">
-            <svg className="w-14 h-14" fill="none" stroke="currentColor" viewBox="0 0 24 24"><path strokeLinecap="round" strokeLinejoin="round" strokeWidth="2" d="M12 11c0 3.517-1.009 6.799-2.753 9.571m-3.44-2.04l.054-.09A10.003 10.003 0 0012 3c1.268 0 2.39.234 3.414.659m-1.474 1.579A10.001 10.001 0 0112 21a9.96 9.96 0 01-5.46-1.61" /></svg>
-          </div>
-          <div className="absolute top-1/2 left-1/2 -translate-x-1/2 -translate-y-1/2 w-40 h-40 bg-violet-600/10 blur-[80px] pulse-ring"></div>
+    <div className={`min-h-screen flex flex-col items-center justify-center px-8 space-y-10 animate-in fade-in duration-700 ${currentTheme === Theme.LIGHT ? 'bg-[#FAF9F7]' : 'bg-[#020617]'}`}>
+      <div className="w-full max-w-md space-y-8">
+        <div className="space-y-2">
+          <h2 className={`text-4xl font-black tracking-tighter ${currentTheme === Theme.LIGHT ? 'text-slate-900' : 'text-white'}`}>Identity Vault</h2>
+          <p className="text-xs text-slate-500 uppercase tracking-widest font-black">Authentication Required</p>
         </div>
-
-        <h2 className="text-5xl font-black text-white tracking-tighter mb-4 neon-glow-violet">Identity Vault</h2>
-        <p className="text-slate-400 font-medium mb-14 leading-relaxed px-4">Secure biometric encryption. Your voice remains your own, used only for your listening experience.</p>
-
         <div className="space-y-4">
-          <button 
-            onClick={() => setStep(OnboardingStep.CAPTURE)}
-            className="w-full py-6 bg-violet-600 text-white rounded-[2rem] font-black text-xl shadow-[0_0_40px_rgba(124,58,237,0.3)] hover:scale-[1.02] active:scale-95 transition-all uppercase tracking-widest"
-          >
-            Begin Bioscan
-          </button>
-          <button 
-            onClick={() => setStep(OnboardingStep.INTERCEPT)}
-            className="text-slate-600 font-black text-xs uppercase tracking-[0.3em] hover:text-white transition-colors"
-          >
-            Abort Protocol
-          </button>
+          <input type="email" placeholder="Email Address" className={`w-full bg-white/5 border border-white/10 rounded-2xl py-4 px-6 focus:ring-2 focus:ring-cyan-500 outline-none transition-all ${currentTheme === Theme.LIGHT ? 'bg-black/5 border-black/5 text-slate-900' : 'text-white'}`} />
+          <input type="password" placeholder="Password" className={`w-full bg-white/5 border border-white/10 rounded-2xl py-4 px-6 focus:ring-2 focus:ring-cyan-500 outline-none transition-all ${currentTheme === Theme.LIGHT ? 'bg-black/5 border-black/5 text-slate-900' : 'text-white'}`} />
         </div>
+        <button 
+          onClick={() => setStep(OnboardingStep.CAPTURE)}
+          className="w-full py-5 bg-cyan-500 text-black rounded-2xl font-black text-lg active:scale-95 transition-all"
+        >
+          Create Identity
+        </button>
       </div>
     </div>
   );
 
   const renderCapture = () => (
-    <div className="flex flex-col items-center justify-center min-h-screen px-6 animate-in fade-in duration-500">
-      <div className="w-full max-w-lg mb-12 text-center space-y-4">
-        <h2 className="text-4xl font-black text-white tracking-tight">Vocal Acquisition</h2>
-        <div className="flex items-center justify-center space-x-2">
-           <div className="w-2 h-2 rounded-full bg-violet-500 animate-pulse"></div>
-           <p className="text-slate-500 font-bold text-[10px] uppercase tracking-[0.3em]">Encrypted Stream Active</p>
-        </div>
-      </div>
-      
-      <div className="w-full max-w-lg mb-8">
-        <div className="glass-panel p-8 rounded-[2.5rem] border-white/5 space-y-4 shadow-2xl group transition-all">
-          <div className="flex items-start space-x-5">
-            <div className="relative pt-1">
-              <input 
-                type="checkbox" 
-                id="consent" 
-                checked={userConsent} 
-                onChange={(e) => setUserConsent(e.target.checked)}
-                className="w-6 h-6 rounded-lg border-white/10 bg-black/40 text-violet-600 focus:ring-violet-500 transition-all cursor-pointer appearance-none checked:bg-violet-600 border relative after:content-['✓'] after:absolute after:inset-0 after:flex after:items-center after:justify-center after:text-white after:hidden checked:after:flex" 
-              />
-            </div>
-            <label htmlFor="consent" className="text-sm text-slate-400 leading-relaxed cursor-pointer select-none group-hover:text-slate-200 transition-colors">
-              <strong className="text-white block mb-1 text-base tracking-tight">Biometric Release Consent</strong>
-              I authorize Voxera to analyze my vocal frequencies for local identity generation.
-            </label>
-          </div>
-        </div>
-      </div>
-
-      <div className={`w-full max-w-lg ${userConsent ? 'opacity-100 scale-100' : 'opacity-20 scale-95 pointer-events-none'} transition-all duration-700`}>
+    <div className={`min-h-screen flex items-center justify-center px-6 ${currentTheme === Theme.LIGHT ? 'bg-[#FAF9F7]' : 'bg-[#020617]'}`}>
+      <div className="w-full max-w-xl">
         <VoiceRecorder 
-          targetText={CLONE_TARGET_TEXT} 
-          onRecordingComplete={(blob) => { setUserAudioBlob(blob); setStep(OnboardingStep.PREVIEW); }} 
+          targetText={CLONE_TARGET_TEXT}
+          onRecordingComplete={(blob) => {
+            setUserAudioBlob(blob);
+            setStep(OnboardingStep.PREVIEW);
+          }}
         />
       </div>
     </div>
   );
 
   const renderPreview = () => (
-    <div className="flex flex-col items-center justify-center min-h-screen px-6 text-center">
-      <div className="w-full max-w-md space-y-12 animate-in zoom-in duration-700">
-        <div>
-           <div className="w-28 h-28 bg-green-500/10 rounded-[3rem] flex items-center justify-center mx-auto text-green-400 shadow-[0_0_40px_rgba(34,197,94,0.2)] mb-10 border border-green-500/20 pulse-ring">
-              <svg className="w-14 h-14" fill="currentColor" viewBox="0 0 20 20"><path fillRule="evenodd" d="M16.707 5.293a1 1 0 010 1.414l-8 8a1 1 0 01-1.414 0l-4-4a1 1 0 011.414-1.414L8 12.586l7.293-7.293a1 1 0 011.414 0z" clipRule="evenodd" /></svg>
-           </div>
-           <h2 className="text-5xl font-black text-white tracking-tighter">Profile Matched</h2>
-           <p className="text-slate-400 mt-3 font-medium">Validation complete. Compare the signatures.</p>
+    <div className={`min-h-screen flex flex-col items-center justify-center px-6 text-center space-y-12 animate-in zoom-in-95 duration-700 ${currentTheme === Theme.LIGHT ? 'bg-[#FAF9F7]' : 'bg-[#020617]'}`}>
+      <div className="w-full max-w-md space-y-12">
+        <div className="space-y-4">
+          <div className="w-24 h-24 bg-cyan-500/20 rounded-[2rem] flex items-center justify-center mx-auto">
+             <svg className="w-12 h-12 text-cyan-400" fill="currentColor" viewBox="0 0 20 20"><path fillRule="evenodd" d="M16.707 5.293a1 1 0 010 1.414l-8 8a1 1 0 01-1.414 0l-4-4a1 1 0 011.414-1.414L8 12.586l7.293-7.293a1 1 0 011.414 0z" clipRule="evenodd" /></svg>
+          </div>
+          <h2 className={`text-5xl font-black tracking-tighter ${currentTheme === Theme.LIGHT ? 'text-slate-900' : 'text-white'}`}>Sync Verified</h2>
+          <p className="text-slate-500 font-medium opacity-80">Acoustic fingerprint matches signature patterns.</p>
         </div>
 
-        <div className="space-y-5">
-          <div className="p-8 glass-panel rounded-[2.5rem] flex items-center justify-between group hover:bg-white/5 transition-all">
+        <div className="space-y-4">
+          <div className={`p-8 glass-panel rounded-[2.5rem] flex items-center justify-between group hover:bg-white/5 transition-glass`}>
             <div className="text-left">
-              <span className="text-[10px] font-black text-cyan-400 uppercase tracking-[0.3em]">Master Identity</span>
-              <p className="font-bold text-xl text-white">{MOCK_BOOK.author}</p>
-            </div>
-            <button 
-              onClick={() => playTTS("This is the original author's voice.", VoiceType.AUTHOR)} 
-              className="bg-black/40 hover:bg-black/60 p-5 rounded-3xl transition-all border border-white/5 shadow-xl active:scale-90"
-            >
-              <svg className="w-7 h-7 text-cyan-400" fill="currentColor" viewBox="0 0 20 20"><path fillRule="evenodd" d="M10 18a8 8 0 100-16 8 8 0 000 16zM9.555 7.168A1 1 0 008 8v4a1 1 0 001.555.832l3-2a1 1 0 000-1.664l-3-2z" clipRule="evenodd" /></svg>
-            </button>
-          </div>
-
-          <div className="p-8 glass-panel rounded-[2.5rem] flex items-center justify-between border-violet-500/10 group hover:bg-violet-600/5 transition-all">
-            <div className="text-left">
-              <span className="text-[10px] font-black text-violet-400 uppercase tracking-[0.3em]">Cloned Identity</span>
-              <p className="font-bold text-xl text-white">Digital Core v1</p>
+              <span className="text-[10px] font-black text-cyan-400 uppercase tracking-[0.4em]">Primary Profile</span>
+              <p className={`font-bold text-2xl tracking-tight ${currentTheme === Theme.LIGHT ? 'text-slate-900' : 'text-white'}`}>Neural Clone v1</p>
             </div>
             <button 
               onClick={() => userAudioBlob && playRawBlob(userAudioBlob)} 
-              className="bg-violet-600 p-5 rounded-3xl shadow-2xl shadow-violet-600/30 hover:scale-105 active:scale-90 transition-all"
+              className="bg-cyan-500 p-6 rounded-[2rem] shadow-[0_20px_40px_rgba(34,211,238,0.3)] hover:scale-105 active:scale-95 transition-all"
             >
-              <svg className="w-7 h-7 text-white" fill="currentColor" viewBox="0 0 20 20"><path fillRule="evenodd" d="M10 18a8 8 0 100-16 8 8 0 000 16zM9.555 7.168A1 1 0 008 8v4a1 1 0 001.555.832l3-2a1 1 0 000-1.664l-3-2z" clipRule="evenodd" /></svg>
+              <svg className="w-8 h-8 text-black" fill="currentColor" viewBox="0 0 20 20"><path fillRule="evenodd" d="M10 18a8 8 0 100-16 8 8 0 000 16zM9.555 7.168A1 1 0 008 8v4a1 1 0 001.555.832l3-2a1 1 0 000-1.664l-3-2z" clipRule="evenodd" /></svg>
             </button>
           </div>
         </div>
 
-        <div className="flex flex-col space-y-5 pt-10">
-          <button onClick={() => setStep(OnboardingStep.READER)} className="w-full py-6 bg-violet-600 text-white rounded-[2.2rem] font-black text-xl shadow-[0_0_50px_rgba(124,58,237,0.3)] uppercase tracking-widest active:scale-95 transition-all">
-            Initialize Reader
+        <div className="flex flex-col space-y-6 pt-6">
+          <button 
+            onClick={() => { setCurrentVoice(VoiceType.USER); setStep(OnboardingStep.READER); startPlayback(VoiceType.USER); }} 
+            className="w-full py-7 bg-violet-600 text-white rounded-[2.5rem] font-black text-xl shadow-[0_20px_60px_rgba(124,58,237,0.3)] uppercase tracking-[0.4em] active:scale-95 transition-all"
+          >
+            Deploy Identity
           </button>
-          <button onClick={() => setStep(OnboardingStep.CAPTURE)} className="text-slate-600 font-black text-xs uppercase tracking-widest hover:text-white transition-colors">
-            Recalibrate Signature
+          <button onClick={() => setStep(OnboardingStep.CAPTURE)} className="text-slate-500 font-black text-xs uppercase tracking-[0.5em] hover:text-white transition-colors">
+            Recalibrate Signal
           </button>
         </div>
       </div>
     </div>
   );
 
-  const renderReader = () => (
-    <div className="flex flex-col min-h-screen">
-      <header className="px-8 py-6 glass-panel !border-0 !bg-white/2 backdrop-blur-3xl sticky top-0 z-50 flex items-center justify-between shadow-2xl">
-        <div className="flex items-center space-x-6">
-          <button onClick={() => setStep(OnboardingStep.INTERCEPT)} className="text-slate-500 hover:text-white transition-colors">
-            <svg className="w-7 h-7" fill="none" stroke="currentColor" viewBox="0 0 24 24"><path strokeLinecap="round" strokeLinejoin="round" strokeWidth="2.5" d="M15 19l-7-7 7-7" /></svg>
-          </button>
-          <div>
-            <h1 className="text-base font-black tracking-tight text-white leading-none">{MOCK_BOOK.title}</h1>
-            <p className="text-[9px] text-slate-500 uppercase tracking-[0.4em] font-black mt-1.5">Chapter One • The Call</p>
-          </div>
-        </div>
-        
-        <div className="flex items-center bg-black/40 p-1.5 rounded-[1.5rem] border border-white/5 shadow-inner">
-          <button 
-            onClick={() => { stopAudio(); setCurrentVoice(VoiceType.AUTHOR); }}
-            className={`px-5 py-2.5 rounded-2xl text-[10px] font-black transition-all uppercase tracking-widest ${currentVoice === VoiceType.AUTHOR ? 'bg-cyan-500 text-black shadow-lg shadow-cyan-500/20 scale-105' : 'text-slate-500 hover:text-slate-300'}`}
-          >
-            Author
-          </button>
-          <button 
-            onClick={() => { stopAudio(); setCurrentVoice(VoiceType.USER); }}
-            className={`px-5 py-2.5 rounded-2xl text-[10px] font-black transition-all uppercase tracking-widest ${currentVoice === VoiceType.USER ? 'bg-violet-600 text-white shadow-lg shadow-violet-600/20 scale-105' : 'text-slate-500 hover:text-slate-300'}`}
-          >
-            My Identity
-          </button>
-        </div>
-      </header>
-
-      <main className="flex-1 px-10 py-20 overflow-y-auto max-w-4xl mx-auto w-full">
-        <div className="text-4xl md:text-5xl leading-[1.85] font-serif transition-all duration-700">
-          {MOCK_BOOK.text.split(' ').map((word, i) => (
-            <span 
-              key={i} 
-              className={`mr-4 mb-4 inline-block transition-all duration-300 ${i === currentWordIndex ? (currentVoice === VoiceType.AUTHOR ? 'word-glow-cyan font-bold' : 'word-glow-violet font-bold') : 'text-slate-500 opacity-40 font-light'} ${score?.missedWords.includes(word.replace(/[.,]/g, "").toLowerCase()) ? 'decoration-rose-500/40 decoration-wavy underline underline-offset-[12px] decoration-2' : ''}`}
-            >
-              {word}
-            </span>
-          ))}
-        </div>
-
-        {score && (
-          <div className="mt-28 p-10 glass-panel rounded-[3.5rem] border-white/5 animate-in fade-in slide-in-from-bottom-16 duration-1000 shadow-[0_0_60px_rgba(0,0,0,0.5)]">
-             <div className="flex items-center justify-between mb-10">
-                <div className="space-y-1">
-                  <h3 className="font-black text-white text-3xl tracking-tighter neon-glow-violet">Identity Report</h3>
-                  <p className="text-slate-500 text-[10px] font-black uppercase tracking-[0.4em]">Synced Biometric Metrics</p>
-                </div>
-                <div className={`px-6 py-2.5 rounded-2xl text-[10px] font-black uppercase tracking-[0.3em] border ${score.pace === 'good' ? 'bg-green-500/10 text-green-400 border-green-500/20' : 'bg-yellow-500/10 text-yellow-400 border-yellow-500/20'}`}>
-                  {score.pace} Cadence
-                </div>
-             </div>
-             
-             <div className="grid grid-cols-2 gap-6 mb-10">
-                <div className="bg-black/20 p-8 rounded-[2.5rem] border border-white/5 relative overflow-hidden group">
-                   <div className="absolute inset-0 bg-cyan-500/5 opacity-0 group-hover:opacity-100 transition-opacity" />
-                   <p className="text-[10px] uppercase font-black text-slate-500 tracking-[0.3em] mb-3">Vocal Fluency</p>
-                   <p className="text-5xl font-black text-white neon-glow-cyan">{score.fluency}%</p>
-                </div>
-                <div className="bg-black/20 p-8 rounded-[2.5rem] border border-white/5 relative overflow-hidden group">
-                   <div className="absolute inset-0 bg-violet-500/5 opacity-0 group-hover:opacity-100 transition-opacity" />
-                   <p className="text-[10px] uppercase font-black text-slate-500 tracking-[0.3em] mb-3">Recall Value</p>
-                   <p className="text-5xl font-black text-white neon-glow-violet">{score.timing}%</p>
-                </div>
-             </div>
-
-             <div className="p-8 bg-black/40 rounded-[2.5rem] text-slate-300 text-lg leading-relaxed font-medium italic relative overflow-hidden border border-white/5 shadow-inner">
-                <div className="absolute top-0 left-0 w-1.5 h-full bg-violet-600 shadow-[0_0_20px_#7c3aed]"></div>
-                "{score.feedback}"
-             </div>
-             <button onClick={() => setScore(null)} className="w-full mt-10 text-[10px] font-black text-slate-600 hover:text-white uppercase tracking-[0.5em] transition-colors">Close Telemetry</button>
-          </div>
-        )}
-      </main>
-
-      <footer className="px-8 py-12 glass-panel !border-0 !bg-white/2 backdrop-blur-[40px] sticky bottom-0 z-50 shadow-[0_-20px_50px_rgba(0,0,0,0.5)]">
-        <div className="max-w-xl mx-auto">
-          <div className="flex items-center justify-between mb-10">
-            <div className="flex items-center space-x-4">
-               <div className={`w-3.5 h-3.5 rounded-full ${isPlaying ? (currentVoice === VoiceType.AUTHOR ? 'bg-cyan-400 shadow-[0_0_15px_#22d3ee] animate-pulse' : 'bg-violet-500 shadow-[0_0_15px_#a78bfa] animate-pulse') : 'bg-slate-800'}`} />
-               <span className="text-[10px] font-black text-slate-500 uppercase tracking-[0.3em]">{isPlaying ? 'Identity Sync Active' : 'Standby Mode'}</span>
-            </div>
-            {isPlaying && (
-              <div className="px-4 py-1.5 bg-white/5 border border-white/5 text-white text-[9px] font-black rounded-full tracking-[0.3em] animate-pulse">
-                BIOMETRICS ONLINE
-              </div>
-            )}
-          </div>
-          
-          <div className="flex items-center justify-center space-x-16">
-             <button className="text-slate-600 hover:text-white transition-colors active:scale-75"><svg className="w-9 h-9" fill="currentColor" viewBox="0 0 24 24"><path d="M12 5V1l-5 5 5 5V7c3.31 0 6 2.69 6 6s-2.69 6-6 6-6-2.69-6-6H4c0 4.42 3.58 8 8 8s8-3.58 8-8-3.58-8-8-8z" /></svg></button>
-             
-             {!isPlaying ? (
-               <button 
-                 onClick={() => playTTS(MOCK_BOOK.text, currentVoice)}
-                 className={`p-12 rounded-[3.5rem] shadow-2xl hover:scale-110 active:scale-90 transition-all group relative overflow-hidden ${currentVoice === VoiceType.AUTHOR ? 'bg-cyan-500 text-black shadow-cyan-500/30' : 'bg-violet-600 text-white shadow-violet-600/30'}`}
-               >
-                  <svg className="w-12 h-12 relative z-10" fill="currentColor" viewBox="0 0 20 20"><path fillRule="evenodd" d="M10 18a8 8 0 100-16 8 8 0 000 16zM9.555 7.168A1 1 0 008 8v4a1 1 0 001.555.832l3-2a1 1 0 000-1.664l-3-2z" clipRule="evenodd" /></svg>
-               </button>
-             ) : (
-               <button 
-                 onClick={() => { stopAudio(); handleScoreAnalysis(); }}
-                 className="bg-rose-600 text-white p-12 rounded-[3.5rem] shadow-2xl shadow-rose-600/30 hover:scale-110 active:scale-90 transition-all border border-rose-400/20"
-               >
-                  <svg className="w-12 h-12" fill="none" stroke="currentColor" viewBox="0 0 24 24" strokeWidth="3.5"><path strokeLinecap="round" strokeLinejoin="round" d="M6 18L18 6M6 6l12 12" /></svg>
-               </button>
-             )}
-
-             <button className="text-slate-600 hover:text-white transition-colors active:scale-75"><svg className="w-9 h-9" fill="currentColor" viewBox="0 0 24 24"><path d="M12 5V1l5 5-5 5V7c-3.31 0-6 2.69-6 6s2.69 6 6 6 6-2.69 6-6h2c0 4.42-3.58 8-8 8s-8-3.58-8-8 3.58-8 8-8z" /></svg></button>
-          </div>
-        </div>
-
-        {isAnalyzing && (
-          <div className="absolute inset-0 glass-panel !bg-black/80 backdrop-blur-[60px] flex items-center justify-center z-[100] animate-in fade-in duration-500">
-             <div className="flex flex-col items-center space-y-8">
-                <div className="flex items-center space-x-2.5">
-                  {[1,2,3,4,5,6].map(i => <div key={i} className="w-1.5 h-14 bg-white rounded-full animate-bounce" style={{ animationDelay: `${i*0.12}s`, opacity: 0.1 + (i*0.15) }} />)}
-                </div>
-                <div className="space-y-2 text-center">
-                   <p className="text-xs font-black text-white uppercase tracking-[0.6em] neon-glow-violet">Analyzing Identity Cadence</p>
-                   <p className="text-[10px] text-slate-500 font-bold uppercase tracking-widest">Generating Biometric Report...</p>
-                </div>
-             </div>
-          </div>
-        )}
-      </footer>
-    </div>
-  );
-
   return (
-    <div className="min-h-screen selection:bg-cyan-500/30 selection:text-cyan-200">
+    <div className={`min-h-screen selection:bg-cyan-500/40 selection:text-cyan-100 transition-colors duration-400`}>
+      {step === OnboardingStep.LIBRARY && renderLibrary()}
+      {step === OnboardingStep.BOOK_DETAIL && renderBookDetail()}
       {step === OnboardingStep.INTERCEPT && renderIntercept()}
       {step === OnboardingStep.TEASER && renderTeaser()}
       {step === OnboardingStep.AUTH && renderAuth()}

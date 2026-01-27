@@ -64,49 +64,52 @@ const VoiceRecorder: React.FC<VoiceRecorderProps> = ({ onRecordingComplete, targ
   };
 
   return (
-    <div className="flex flex-col items-center space-y-8 w-full p-8 glass-panel rounded-[3rem] shadow-2xl relative overflow-hidden">
-      <div className="absolute -top-24 -left-24 w-48 h-48 bg-violet-600/20 blur-[100px] pointer-events-none"></div>
-      <div className="absolute -bottom-24 -right-24 w-48 h-48 bg-cyan-600/20 blur-[100px] pointer-events-none"></div>
+    <div className="flex flex-col items-center space-y-10 w-full p-10 glass-panel rounded-[4rem] shadow-2xl relative overflow-hidden group transition-all duration-700 hover:bg-white/5 border-white/10">
+      <div className="absolute -top-32 -left-32 w-64 h-64 bg-violet-600/10 blur-[120px] pointer-events-none group-hover:bg-violet-600/20 transition-colors"></div>
+      <div className="absolute -bottom-32 -right-32 w-64 h-64 bg-cyan-600/10 blur-[120px] pointer-events-none group-hover:bg-cyan-600/20 transition-colors"></div>
 
-      <div className="text-center relative z-10">
-        <h3 className="text-2xl font-black text-white mb-2 tracking-tight">Biometric Signature</h3>
-        <p className="text-slate-400 text-sm font-medium tracking-wide uppercase opacity-60">Sample Acquisition Required</p>
+      <div className="text-center relative z-10 space-y-2">
+        <h3 className="text-3xl font-black text-white tracking-tight">Identity Sample</h3>
+        <p className="text-slate-500 text-[11px] font-black tracking-[0.5em] uppercase opacity-70">Acoustic Signature Required</p>
       </div>
 
-      <div className="glass-panel !bg-black/20 p-8 rounded-3xl border-white/5 w-full italic text-slate-300 leading-relaxed text-lg text-center relative z-10 font-serif">
+      <div className="glass-panel !bg-black/40 p-10 rounded-[2.5rem] border-white/5 w-full italic text-slate-300 leading-relaxed text-xl text-center relative z-10 font-serif shadow-inner group-hover:border-white/10 transition-glass">
         "{targetText}"
       </div>
 
-      <div className="flex flex-col items-center space-y-6 relative z-10">
+      <div className="flex flex-col items-center space-y-8 relative z-10 w-full">
         {isRecording && (
-          <div className="flex items-center space-x-3 px-4 py-2 glass-panel !bg-rose-500/10 !border-rose-500/20 rounded-full">
-            <div className="w-2 h-2 bg-rose-500 rounded-full animate-ping" />
-            <span className="text-xl font-black text-rose-400 font-mono tracking-tighter">{formatDuration(duration)}</span>
+          <div className="flex items-center space-x-4 px-6 py-3 glass-panel !bg-rose-500/10 !border-rose-500/20 rounded-full shadow-[0_0_30px_rgba(244,63,94,0.2)]">
+            <div className="w-3 h-3 bg-rose-500 rounded-full animate-ping shadow-[0_0_10px_#f43f5e]" />
+            <span className="text-2xl font-black text-rose-400 font-mono tracking-tighter neon-glow-rose">{formatDuration(duration)}</span>
           </div>
         )}
 
-        {!isRecording ? (
-          <button
-            onClick={startRecording}
-            className="bg-white text-black w-24 h-24 rounded-full flex items-center justify-center transition-all shadow-[0_0_30px_rgba(255,255,255,0.2)] hover:scale-105 active:scale-95 group"
-          >
-            <svg xmlns="http://www.w3.org/2000/svg" className="h-10 w-10 group-hover:scale-110 transition-transform" viewBox="0 0 20 20" fill="currentColor">
-              <path fillRule="evenodd" d="M7 4a3 3 0 016 0v4a3 3 0 11-6 0V4zm4 10.93A7.001 7.001 0 0017 8a1 1 0 10-2 0A5 5 0 015 8a1 1 0 00-2 0 7.001 7.001 0 006 6.93V17H6a1 1 0 100 2h8a1 1 0 100-2h-3v-2.07z" clipRule="evenodd" />
-            </svg>
-          </button>
-        ) : (
-          <button
-            onClick={stopRecording}
-            className="bg-rose-600 text-white w-24 h-24 rounded-full flex items-center justify-center transition-all shadow-[0_0_30px_rgba(225,29,72,0.4)] hover:scale-105 active:scale-95 group"
-          >
-            <svg xmlns="http://www.w3.org/2000/svg" className="h-10 w-10 group-hover:scale-90 transition-transform" viewBox="0 0 20 20" fill="currentColor">
-              <path fillRule="evenodd" d="M10 18a8 8 0 100-16 8 8 0 000 16zM8 7a1 1 0 00-1 1v4a1 1 0 001 1h4a1 1 0 001-1V8a1 1 0 00-1-1H8z" clipRule="evenodd" />
-            </svg>
-          </button>
-        )}
+        <div className="relative">
+          {!isRecording ? (
+            <button
+              onClick={startRecording}
+              className="bg-white text-black w-28 h-28 rounded-full flex items-center justify-center transition-glass shadow-[0_0_50px_rgba(255,255,255,0.2)] hover:scale-110 active:scale-90 group relative z-10"
+            >
+              <svg xmlns="http://www.w3.org/2000/svg" className="h-12 w-12 group-hover:scale-110 transition-transform" viewBox="0 0 20 20" fill="currentColor">
+                <path fillRule="evenodd" d="M7 4a3 3 0 016 0v4a3 3 0 11-6 0V4zm4 10.93A7.001 7.001 0 0017 8a1 1 0 10-2 0A5 5 0 015 8a1 1 0 00-2 0 7.001 7.001 0 006 6.93V17H6a1 1 0 100 2h8a1 1 0 100-2h-3v-2.07z" clipRule="evenodd" />
+              </svg>
+            </button>
+          ) : (
+            <button
+              onClick={stopRecording}
+              className="bg-rose-600 text-white w-28 h-28 rounded-full flex items-center justify-center transition-glass shadow-[0_0_50px_rgba(225,29,72,0.5)] hover:scale-110 active:scale-90 group relative z-10"
+            >
+              <svg xmlns="http://www.w3.org/2000/svg" className="h-12 w-12 group-hover:scale-90 transition-transform" viewBox="0 0 20 20" fill="currentColor">
+                <path fillRule="evenodd" d="M10 18a8 8 0 100-16 8 8 0 000 16zM8 7a1 1 0 00-1 1v4a1 1 0 001 1h4a1 1 0 001-1V8a1 1 0 00-1-1H8z" clipRule="evenodd" />
+              </svg>
+            </button>
+          )}
+          <div className="absolute top-1/2 left-1/2 -translate-x-1/2 -translate-y-1/2 w-36 h-36 bg-white/10 rounded-full -z-10 animate-pulse"></div>
+        </div>
       </div>
       
-      <p className="text-[10px] font-black text-slate-600 uppercase tracking-[0.3em]">Identity Secure Encryption Active</p>
+      <p className="text-[10px] font-black text-slate-600 uppercase tracking-[0.5em] mt-4 opacity-50 group-hover:opacity-100 transition-opacity">Biometric Telemetry Secured</p>
     </div>
   );
 };
