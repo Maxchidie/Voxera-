@@ -1,8 +1,10 @@
 
 import React, { useState, useEffect, useRef, useCallback, useMemo } from 'react';
-import { OnboardingStep, VoiceType, Book, ScoreResult, Theme } from './types';
+import { OnboardingStep, VoiceType, Book, ScoreResult, Theme, User, UserRole } from './types';
 import { getTTSAudio, decodeBase64Audio, decodeAudioData, analyzeReadingScore } from './services/gemini';
 import VoiceRecorder from './components/VoiceRecorder';
+
+const PREVIEW_WORD_LIMIT = 25; // Define a limited preview word count
 
 const MOCK_BOOKS: Book[] = [
   {
@@ -14,7 +16,14 @@ const MOCK_BOOKS: Book[] = [
     genre: 'Fiction',
     progress: 45,
     isVoiceEnabled: true,
-    text: 'The boy name was Santiago. He arrived with his herd at an abandoned church just as night was falling. The roof had fallen in long ago, and a huge sycamore had grown on the spot where the sacristy had once stood. He decided to spend the night there. The sycamore seemed to have grown in the spot where the sacristy had once stood, and he decided to rest and see the stars through the open roof. It was a beautiful night, and the sheep were quiet. Santiago felt that the horizon was calling to him, even though he was just a simple shepherd with a small flock. The world was huge, and if he allowed the sheep to guide him, he would always discover new things.'
+    text: 'The boy name was Santiago. He arrived with his herd at an abandoned church just as night was falling. The roof had fallen in long ago, and a huge sycamore had grown on the spot where the sacristy had once stood. He decided to spend the night there. The sycamore seemed to have grown in the spot where the sacristy had once stood, and he decided to rest and see the stars through the open roof. It was a beautiful night, and the sheep were quiet. Santiago felt that the horizon was calling to him, even though he was just a simple shepherd with a small flock. The world was huge, and if he allowed the sheep to guide him, he would always discover new things.',
+    duration: '4h 15m',
+    pages: 208,
+    language: 'English',
+    year: 1988,
+    rating: 4.8,
+    isOwned: true,
+    authorBio: 'Paulo Coelho is a Brazilian lyricist and novelist. He is the recipient of numerous international awards, amongst them the Crystal Award by the World Economic Forum.'
   },
   {
     id: '2',
@@ -25,7 +34,14 @@ const MOCK_BOOKS: Book[] = [
     genre: 'Self-Help',
     progress: 12,
     isVoiceEnabled: true,
-    text: 'Success is the product of daily habits—not once-in-a-lifetime transformations. You should be far more concerned with your current trajectory than with your current results. Your outcomes are a lagging measure of your habits. Your net worth is a lagging measure of your financial habits. Your weight is a lagging measure of your eating habits. Your knowledge is a lagging measure of your learning habits. Your clutter is a lagging measure of your cleaning habits. You get what you repeat.'
+    text: 'Success is the product of daily habits—not once-in-a-lifetime transformations. You should be far more concerned with your current trajectory than with your current results. Your outcomes are a lagging measure of your habits. Your net worth is a lagging measure of your financial habits. Your weight is a lagging measure of your eating habits. Your knowledge is a lagging measure of your learning habits. Your clutter is a lagging measure of your cleaning habits. You get what you repeat.',
+    duration: '5h 30m',
+    pages: 320,
+    language: 'English',
+    year: 2018,
+    rating: 4.9,
+    isOwned: true,
+    authorBio: 'James Clear is an author and speaker focused on habits, decision making, and continuous improvement.'
   },
   {
     id: '3',
@@ -36,7 +52,14 @@ const MOCK_BOOKS: Book[] = [
     genre: 'Productivity',
     progress: 0,
     isVoiceEnabled: true,
-    text: 'Deep work is necessary to wring every last drop of value out of your current intellectual capacity. We now know from decades of cognitive science that focus is the key to high performance. Shifting your attention from one task to another creates attention residue. To produce at your peak level you need to work for extended periods with full concentration on a single task free from distraction.'
+    text: 'Deep work is necessary to wring every last drop of value out of your current intellectual capacity. We now know from decades of cognitive science that focus is the key to high performance. Shifting your attention from one task to another creates attention residue. To produce at your peak level you need to work for extended periods with full concentration on a single task free from distraction.',
+    duration: '7h 45m',
+    pages: 304,
+    language: 'English',
+    year: 2016,
+    rating: 4.7,
+    isOwned: false,
+    authorBio: 'Cal Newport is a computer science professor at Georgetown University and the author of several bestsellers.'
   },
   {
     id: '4',
@@ -47,7 +70,14 @@ const MOCK_BOOKS: Book[] = [
     genre: 'Philosophy',
     progress: 88,
     isVoiceEnabled: true,
-    text: 'Everything can be taken from a man but one thing: the last of the human freedoms—to choose one’s attitude in any given set of circumstances, to choose one’s own way. When we are no longer able to change a situation, we are challenged to change ourselves. Between stimulus and response there is a space. In that space is our power to choose our response. In our response lies our growth and our freedom.'
+    text: 'Everything can be taken from a man but one thing: the last of the human freedoms—to choose one’s attitude in any given set of circumstances, to choose one’s own way. When we are no longer able to change a situation, we are challenged to change ourselves. Between stimulus and response there is a space. In that space is our power to choose our response. In our response lies our growth and our freedom.',
+    duration: '4h 50m',
+    pages: 165,
+    language: 'English',
+    year: 1946,
+    rating: 4.9,
+    isOwned: true,
+    authorBio: 'Viktor Emil Frankl was an Austrian neurologist and psychiatrist as well as a Holocaust survivor.'
   }
 ];
 
@@ -72,6 +102,23 @@ const App: React.FC = () => {
   const [isExpanded, setIsExpanded] = useState(false);
   const [isControlsVisible, setIsControlsVisible] = useState(true);
   const [isPrefsOpen, setIsPrefsOpen] = useState(false);
+  const [isUnlockModalOpen, setIsUnlockModalOpen] = useState(false);
+  const [wishlist, setWishlist] = useState<string[]>([]);
+  const [ownedBookIds, setOwnedBookIds] = useState<string[]>(() => {
+    const saved = localStorage.getItem('voxera_owned_books');
+    return saved ? JSON.parse(saved) : MOCK_BOOKS.filter(b => b.isOwned).map(b => b.id);
+  });
+
+  // Auth View State (Lifted from renderAuth to prevent illegal hook usage)
+  const [emailInput, setEmailInput] = useState('');
+  const [passwordInput, setPasswordInput] = useState('');
+
+  // User & Account State
+  const [user, setUser] = useState<User>(() => {
+    const saved = localStorage.getItem('voxera_user');
+    if (saved) return JSON.parse(saved);
+    return { id: 'guest_123', email: 'guest@voxera.io', role: UserRole.READER, isGuest: true };
+  });
 
   const [currentTheme, setCurrentTheme] = useState<Theme>(() => {
     const saved = localStorage.getItem('voxera_theme');
@@ -96,6 +143,14 @@ const App: React.FC = () => {
   
   const recognitionRef = useRef<any>(null);
   const capturedTranscriptRef = useRef<string>("");
+
+  useEffect(() => {
+    localStorage.setItem('voxera_user', JSON.stringify(user));
+  }, [user]);
+
+  useEffect(() => {
+    localStorage.setItem('voxera_owned_books', JSON.stringify(ownedBookIds));
+  }, [ownedBookIds]);
 
   const getAudioContext = useCallback(() => {
     if (!audioContextRef.current) {
@@ -149,7 +204,11 @@ const App: React.FC = () => {
   }, [isPlaying]);
 
   const handleReaderTap = (e: React.MouseEvent | React.TouchEvent) => {
-    if (isPrefsOpen) { setIsPrefsOpen(false); return; }
+    if (isPrefsOpen || isUnlockModalOpen) { 
+      setIsPrefsOpen(false); 
+      setIsUnlockModalOpen(false); 
+      return; 
+    }
     if (!isPlaying) return;
     if ((e.target as HTMLElement).closest('.glass-panel')) return;
     revealControls();
@@ -181,6 +240,11 @@ const App: React.FC = () => {
     }
   }, [isPlaying]);
 
+  const isBookOwned = useCallback((id?: string) => {
+    if (!id) return false;
+    return ownedBookIds.includes(id);
+  }, [ownedBookIds]);
+
   const updateHighlight = useCallback(() => {
     if (!isPlaying || !audioBufferRef.current) return;
     const ctx = getAudioContext();
@@ -189,10 +253,18 @@ const App: React.FC = () => {
     const words = currentBook?.text.split(' ') || [];
     const progress = Math.min(elapsed / duration, 1);
     const index = Math.floor(progress * words.length);
+
+    // Check preview limit
+    if (!isBookOwned(currentBook?.id) && index >= PREVIEW_WORD_LIMIT) {
+      stopAudio(false);
+      setIsUnlockModalOpen(true);
+      return;
+    }
+
     if (index !== currentWordIndex && index < words.length) setCurrentWordIndex(index);
     if (progress < 1) animationFrameRef.current = requestAnimationFrame(updateHighlight);
     else { setIsPlaying(false); setCurrentWordIndex(-1); pausedAtRef.current = 0; }
-  }, [isPlaying, currentWordIndex, getAudioContext, currentBook]);
+  }, [isPlaying, currentWordIndex, getAudioContext, currentBook, isBookOwned]);
 
   useEffect(() => {
     if (isPlaying) animationFrameRef.current = requestAnimationFrame(updateHighlight);
@@ -314,6 +386,22 @@ const App: React.FC = () => {
     }
   };
 
+  const handlePurchase = () => {
+    if (user.isGuest) {
+      setStep(OnboardingStep.AUTH);
+      setIsUnlockModalOpen(false);
+      return;
+    }
+    if (currentBook) {
+      setOwnedBookIds(prev => [...prev, currentBook.id]);
+      setIsUnlockModalOpen(false);
+      // Automatically resume after purchase
+      setTimeout(() => {
+        startPlayback(currentVoice, pausedAtRef.current);
+      }, 500);
+    }
+  };
+
   const filteredBooks = useMemo(() => {
     if (!searchQuery) return MOCK_BOOKS;
     return MOCK_BOOKS.filter(b => 
@@ -343,12 +431,26 @@ const App: React.FC = () => {
     <div className={`min-h-screen pt-12 px-6 space-y-12 animate-in fade-in duration-700 overflow-x-hidden transition-colors duration-300`}>
       <div className="flex items-center justify-between mb-8 max-w-5xl mx-auto">
         <h1 className={`text-5xl font-black tracking-tighter ${currentTheme === Theme.LIGHT ? 'text-slate-900' : 'text-white'}`}>Library</h1>
-        <button 
-          onClick={() => setIsSearchActive(true)}
-          className={`p-4 rounded-full glass-panel !bg-black/5 hover:!bg-black/10 transition-glass ${currentTheme === Theme.LIGHT ? 'text-slate-800' : 'text-white'}`}
-        >
-          <svg className="w-6 h-6" fill="none" stroke="currentColor" viewBox="0 0 24 24"><path strokeLinecap="round" strokeLinejoin="round" strokeWidth="2.5" d="M21 21l-6-6m2-5a7 7 0 11-14 0 7 7 0 0114 0z"/></svg>
-        </button>
+        <div className="flex items-center space-x-4">
+          <button 
+            onClick={() => setIsSearchActive(true)}
+            className={`p-4 rounded-full glass-panel !bg-black/5 hover:!bg-black/10 transition-glass ${currentTheme === Theme.LIGHT ? 'text-slate-800' : 'text-white'}`}
+          >
+            <svg className="w-6 h-6" fill="none" stroke="currentColor" viewBox="0 0 24 24"><path strokeLinecap="round" strokeLinejoin="round" strokeWidth="2.5" d="M21 21l-6-6m2-5a7 7 0 11-14 0 7 7 0 0114 0z"/></svg>
+          </button>
+          <button 
+            onClick={() => setStep(OnboardingStep.PROFILE)}
+            className={`w-14 h-14 rounded-full glass-panel overflow-hidden border-2 ${currentTheme === Theme.LIGHT ? 'border-slate-200' : 'border-white/10'} hover:scale-105 transition-all`}
+          >
+            {user.isGuest ? (
+              <div className="w-full h-full flex items-center justify-center bg-cyan-500/10 text-cyan-400">
+                <svg className="w-7 h-7" fill="none" stroke="currentColor" viewBox="0 0 24 24"><path strokeLinecap="round" strokeLinejoin="round" strokeWidth="2.5" d="M16 7a4 4 0 11-8 0 4 4 0 018 0zM12 14a7 7 0 00-7 7h14a7 7 0 00-7-7z"/></svg>
+              </div>
+            ) : (
+              <img src={`https://api.dicebear.com/7.x/avataaars/svg?seed=${user.email}`} alt="Avatar" className="w-full h-full object-cover" />
+            )}
+          </button>
+        </div>
       </div>
 
       <section className="max-w-5xl mx-auto">
@@ -359,7 +461,7 @@ const App: React.FC = () => {
           {MOCK_BOOKS.filter(b => b.progress && b.progress > 0).map(book => (
             <div 
               key={book.id} 
-              onClick={() => { setCurrentBook(book); setStep(OnboardingStep.BOOK_DETAIL); }}
+              onClick={() => { setCurrentBook(book); setStep(OnboardingStep.BOOK_ENTRY_GATE); }}
               className="flex-shrink-0 w-64 group cursor-pointer"
             >
               <div className={`relative mb-4 aspect-[2/3] rounded-3xl overflow-hidden shadow-2xl glass-panel !border-white/5 group-hover:scale-105 transition-all duration-500`}>
@@ -382,7 +484,7 @@ const App: React.FC = () => {
             {MOCK_BOOKS.map(book => (
               <div 
                 key={`${section}-${book.id}`} 
-                onClick={() => { setCurrentBook(book); setStep(OnboardingStep.BOOK_DETAIL); }}
+                onClick={() => { setCurrentBook(book); setStep(OnboardingStep.BOOK_ENTRY_GATE); }}
                 className="flex-shrink-0 w-48 group cursor-pointer"
               >
                 <div className={`relative mb-4 aspect-[2/3] rounded-2xl overflow-hidden shadow-xl glass-panel !border-white/5 group-hover:scale-105 transition-all duration-500`}>
@@ -423,7 +525,7 @@ const App: React.FC = () => {
             {filteredBooks.map(book => (
               <div 
                 key={`search-${book.id}`} 
-                onClick={() => { setCurrentBook(book); setStep(OnboardingStep.BOOK_DETAIL); setIsSearchActive(false); setSearchQuery(''); }}
+                onClick={() => { setCurrentBook(book); setStep(OnboardingStep.BOOK_ENTRY_GATE); setIsSearchActive(false); setSearchQuery(''); }}
                 className="flex items-center space-x-8 group cursor-pointer"
               >
                 <img src={book.cover} alt={book.title} className="w-20 h-28 object-cover rounded-xl shadow-lg group-hover:scale-105 transition-transform" />
@@ -439,61 +541,303 @@ const App: React.FC = () => {
     </div>
   );
 
-  const renderBookDetail = () => {
+  const renderBookEntryGate = () => {
     if (!currentBook) return null;
     return (
-      <div className={`min-h-screen animate-in slide-in-from-right-12 duration-700 pb-20 overflow-x-hidden transition-colors duration-300`}>
-        <div className="relative h-[45vh] w-full overflow-hidden">
-          <img src={currentBook.cover} className="w-full h-full object-cover blur-2xl opacity-20 scale-125" alt="Blur" />
-          <div className={`absolute inset-0 bg-gradient-to-t ${currentTheme === Theme.LIGHT ? 'from-[#FAF9F7]' : 'from-[#020617]'} to-transparent`}></div>
+      <div className={`min-h-screen flex flex-col items-center justify-center px-6 text-center space-y-16 animate-in fade-in zoom-in-95 duration-700 ${currentTheme === Theme.LIGHT ? 'bg-[#FAF9F7]' : 'bg-[#020617]'}`}>
+        <div className="space-y-4">
+          <h1 className={`text-6xl font-black tracking-tighter ${currentTheme === Theme.LIGHT ? 'text-slate-900' : 'text-white'}`}>{currentBook.title}</h1>
+          <p className="text-slate-500 uppercase tracking-[0.5em] text-xs font-black opacity-60">Declare Your Intent</p>
+        </div>
+
+        <div className="flex flex-col space-y-6 w-full max-sm">
           <button 
-            onClick={() => setStep(OnboardingStep.LIBRARY)}
-            className={`absolute top-8 left-6 p-4 rounded-full glass-panel !bg-black/10 hover:!bg-black/20 ${currentTheme === Theme.LIGHT ? 'text-slate-800' : 'text-white'} z-10`}
+            onClick={() => setStep(OnboardingStep.BOOK_DETAIL)}
+            className="w-full py-7 bg-cyan-500 text-black rounded-[2.5rem] font-black text-xl shadow-[0_20px_60px_rgba(34,211,238,0.4)] uppercase tracking-[0.4em] active:scale-95 transition-all flex items-center justify-center space-x-4"
           >
-            <svg className="w-6 h-6" fill="none" stroke="currentColor" viewBox="0 0 24 24"><path strokeLinecap="round" strokeLinejoin="round" strokeWidth="2.5" d="M15 19l-7-7 7-7"/></svg>
+            <span>Read & Listen</span>
           </button>
-          <div className="absolute bottom-0 left-1/2 -translate-x-1/2 translate-y-1/2 w-64 aspect-[2/3] rounded-3xl overflow-hidden shadow-[0_40px_100px_rgba(0,0,0,0.4)] z-20">
-            <img src={currentBook.cover} className="w-full h-full object-cover" alt={currentBook.title} />
+          
+          <button 
+            onClick={() => {
+              if (user.isGuest) setStep(OnboardingStep.AUTH);
+              else setStep(OnboardingStep.INTERCEPT);
+            }}
+            className={`w-full py-7 glass-panel rounded-[2.5rem] font-black text-xl border-white/20 uppercase tracking-[0.4em] active:scale-95 transition-all ${currentTheme === Theme.LIGHT ? 'text-slate-900' : 'text-white'}`}
+          >
+            Clone My Voice
+          </button>
+        </div>
+
+        <button 
+          onClick={() => setStep(OnboardingStep.LIBRARY)}
+          className={`py-4 rounded-full font-bold opacity-40 hover:opacity-100 transition-opacity ${currentTheme === Theme.LIGHT ? 'text-slate-900' : 'text-white'}`}
+        >
+          Return to Library
+        </button>
+      </div>
+    );
+  };
+
+  const renderProfile = () => (
+    <div className={`min-h-screen pt-16 px-6 space-y-12 animate-in slide-in-from-bottom-12 duration-700 ${currentTheme === Theme.LIGHT ? 'bg-[#FAF9F7]' : 'bg-[#020617]'}`}>
+      <header className="flex items-center justify-between max-w-2xl mx-auto">
+        <button onClick={() => setStep(OnboardingStep.LIBRARY)} className={`p-4 rounded-full glass-panel !bg-black/5 hover:!bg-black/10 transition-glass ${currentTheme === Theme.LIGHT ? 'text-slate-800' : 'text-white'}`}>
+          <svg className="w-6 h-6" fill="none" stroke="currentColor" viewBox="0 0 24 24" strokeWidth="2.5"><path strokeLinecap="round" strokeLinejoin="round" d="M15 19l-7-7 7-7" /></svg>
+        </button>
+        <h2 className={`text-xl font-black uppercase tracking-[0.3em] opacity-40`}>Account</h2>
+        <div className="w-14"></div>
+      </header>
+
+      <div className="max-w-xl mx-auto text-center space-y-8">
+        <div className="relative inline-block">
+          <div className={`w-32 h-32 rounded-[3.5rem] glass-panel p-1 border-2 ${currentTheme === Theme.LIGHT ? 'border-slate-200 shadow-xl' : 'border-white/10'}`}>
+            {user.isGuest ? (
+              <div className="w-full h-full flex items-center justify-center bg-cyan-500/10 text-cyan-400 rounded-[3.2rem]">
+                <svg className="w-16 h-16" fill="none" stroke="currentColor" viewBox="0 0 24 24"><path strokeLinecap="round" strokeLinejoin="round" strokeWidth="1.5" d="M16 7a4 4 0 11-8 0 4 4 0 018 0zM12 14a7 7 0 00-7 7h14a7 7 0 00-7-7z"/></svg>
+              </div>
+            ) : (
+              <img src={`https://api.dicebear.com/7.x/avataaars/svg?seed=${user.email}`} alt="Avatar" className="w-full h-full object-cover rounded-[3.2rem]" />
+            )}
+          </div>
+          {!user.isGuest && (
+            <div className="absolute -bottom-2 -right-2 bg-cyan-500 text-black px-3 py-1 rounded-full text-[10px] font-black uppercase tracking-widest shadow-lg">Verified</div>
+          )}
+        </div>
+
+        <div className="space-y-1">
+          <h3 className={`text-4xl font-black tracking-tighter ${currentTheme === Theme.LIGHT ? 'text-slate-900' : 'text-white'}`}>{user.isGuest ? 'Guest Reader' : user.email.split('@')[0]}</h3>
+          <p className="text-slate-500 font-bold uppercase tracking-[0.3em] text-xs">{user.role}</p>
+        </div>
+
+        <div className="grid grid-cols-2 gap-4">
+          <div className={`p-6 glass-panel rounded-3xl text-left border-white/5 ${currentTheme === Theme.LIGHT ? '!bg-white/50' : ''}`}>
+            <p className="text-[10px] font-black uppercase tracking-widest opacity-40 mb-2">Reading Streak</p>
+            <p className="text-2xl font-black">12 Days</p>
+          </div>
+          <div className={`p-6 glass-panel rounded-3xl text-left border-white/5 ${currentTheme === Theme.LIGHT ? '!bg-white/50' : ''}`}>
+            <p className="text-[10px] font-black uppercase tracking-widest opacity-40 mb-2">Books Finished</p>
+            <p className="text-2xl font-black">4</p>
           </div>
         </div>
 
-        <div className="mt-48 px-6 max-w-2xl mx-auto text-center space-y-10">
-          <div>
-            <span className="text-[10px] font-black text-cyan-400 uppercase tracking-[0.5em] mb-4 block">Voxera Original</span>
-            <h1 className={`text-5xl font-black tracking-tighter mb-2 ${currentTheme === Theme.LIGHT ? 'text-slate-900' : 'text-white'}`}>{currentBook.title}</h1>
-            <p className="text-xl font-bold opacity-40 tracking-widest uppercase">{currentBook.author}</p>
-          </div>
-
-          <div className="flex items-center justify-center space-x-6">
-            <div className="flex flex-col items-center">
-              <span className="text-[10px] font-black uppercase opacity-30 tracking-widest mb-1">Genre</span>
-              <span className="font-bold">{currentBook.genre}</span>
-            </div>
-            <div className={`w-px h-8 ${currentTheme === Theme.LIGHT ? 'bg-black/5' : 'bg-white/10'}`}></div>
-            <div className="flex flex-col items-center">
-              <span className="text-[10px] font-black uppercase opacity-30 tracking-widest mb-1">Voice</span>
-              <span className="font-bold text-cyan-400">Available</span>
-            </div>
-          </div>
-
-          <p className={`${currentTheme === Theme.LIGHT ? 'text-slate-700' : 'text-slate-400'} leading-relaxed font-medium`}>
-            {currentBook.description}
-          </p>
-
-          <div className="flex flex-col space-y-4 pt-8">
+        <div className="space-y-4 pt-8">
+          {user.isGuest ? (
             <button 
-              onClick={() => { setStep(OnboardingStep.READER); setCurrentVoice(VoiceType.AUTHOR); startPlayback(VoiceType.AUTHOR); }}
-              className="w-full py-7 bg-cyan-500 text-black rounded-[2.5rem] font-black text-xl shadow-[0_20px_60px_rgba(34,211,238,0.4)] uppercase tracking-[0.4em] active:scale-95 transition-all"
+              onClick={() => setStep(OnboardingStep.AUTH)}
+              className="w-full py-6 bg-cyan-500 text-black rounded-[2rem] font-black text-lg active:scale-95 transition-all shadow-xl shadow-cyan-500/20 uppercase tracking-widest"
             >
-              Read & Listen
+              Sign In to Save Progress
             </button>
+          ) : (
+            <>
+              {user.role === UserRole.READER ? (
+                <button 
+                  onClick={() => setUser(prev => ({ ...prev, role: UserRole.AUTHOR }))}
+                  className="w-full py-6 bg-violet-600 text-white rounded-[2rem] font-black text-lg active:scale-95 transition-all shadow-xl shadow-violet-600/20 uppercase tracking-widest"
+                >
+                  Become an Author
+                </button>
+              ) : (
+                <button 
+                  onClick={() => alert("Redirecting to Author Studio...")}
+                  className="w-full py-6 bg-cyan-500 text-black rounded-[2rem] font-black text-lg active:scale-95 transition-all shadow-xl shadow-cyan-500/20 uppercase tracking-widest"
+                >
+                  Enter Author Studio
+                </button>
+              )}
+              <button 
+                onClick={() => { setUser({ id: 'guest_123', email: 'guest@voxera.io', role: UserRole.READER, isGuest: true }); setStep(OnboardingStep.LIBRARY); }}
+                className={`w-full py-5 glass-panel rounded-[2rem] font-black text-xs uppercase tracking-[0.3em] opacity-40 hover:opacity-100 transition-all ${currentTheme === Theme.LIGHT ? 'text-slate-900' : 'text-white'}`}
+              >
+                Logout
+              </button>
+            </>
+          )}
+          <button 
+            onClick={() => setIsPrefsOpen(true)}
+            className={`w-full py-5 glass-panel rounded-[2rem] font-black text-xs uppercase tracking-[0.3em] transition-all ${currentTheme === Theme.LIGHT ? 'text-slate-900' : 'text-white'}`}
+          >
+            Preferences
+          </button>
+        </div>
+      </div>
+    </div>
+  );
+
+  const renderBookDetail = () => {
+    if (!currentBook) return null;
+    const isSaved = wishlist.includes(currentBook.id);
+    const owned = isBookOwned(currentBook.id);
+
+    return (
+      <div className={`min-h-screen animate-in slide-in-from-right-12 duration-700 pb-32 overflow-x-hidden transition-colors duration-300`}>
+        {/* Background Layer */}
+        <div className="fixed inset-0 pointer-events-none">
+          <img src={currentBook.cover} className="w-full h-full object-cover blur-[80px] opacity-10 scale-125" alt="Blur" />
+          <div className={`absolute inset-0 bg-gradient-to-t ${currentTheme === Theme.LIGHT ? 'from-[#FAF9F7]' : 'from-[#020617]'} to-transparent opacity-80`}></div>
+        </div>
+
+        {/* Content Container */}
+        <div className="relative max-w-4xl mx-auto px-6 pt-12 pb-20 space-y-16">
+          <header className="flex items-center justify-between">
             <button 
-              onClick={() => { setStep(OnboardingStep.INTERCEPT); }}
-              className={`w-full py-6 glass-panel rounded-[2rem] font-black text-sm uppercase tracking-[0.3em] hover:bg-white/5 transition-all ${currentTheme === Theme.LIGHT ? 'text-slate-900' : 'text-white'}`}
+              onClick={() => setStep(OnboardingStep.BOOK_ENTRY_GATE)}
+              className={`p-4 rounded-full glass-panel !bg-black/10 hover:!bg-black/20 ${currentTheme === Theme.LIGHT ? 'text-slate-800' : 'text-white'}`}
             >
-              Clone My Identity
+              <svg className="w-6 h-6" fill="none" stroke="currentColor" viewBox="0 0 24 24"><path strokeLinecap="round" strokeLinejoin="round" strokeWidth="2.5" d="M15 19l-7-7 7-7"/></svg>
             </button>
+            <div className="flex items-center space-x-3">
+              <button 
+                onClick={() => setWishlist(prev => isSaved ? prev.filter(id => id !== currentBook.id) : [...prev, currentBook.id])}
+                className={`p-4 rounded-full glass-panel !bg-black/5 hover:!bg-black/10 transition-all ${isSaved ? 'text-rose-500' : (currentTheme === Theme.LIGHT ? 'text-slate-800' : 'text-white')}`}
+              >
+                <svg className="w-6 h-6" fill={isSaved ? "currentColor" : "none"} stroke="currentColor" viewBox="0 0 24 24"><path strokeLinecap="round" strokeLinejoin="round" strokeWidth="2.5" d="M4.318 6.318a4.5 4.5 0 000 6.364L12 20.364l7.682-7.682a4.5 4.5 0 00-6.364-6.364L12 7.636l-1.318-1.318a4.5 4.5 0 00-6.364 0z"/></svg>
+              </button>
+            </div>
+          </header>
+
+          <div className="flex flex-col md:flex-row items-center md:items-start md:space-x-12 space-y-12 md:space-y-0">
+            {/* Cover Column */}
+            <div className="w-64 aspect-[2/3] rounded-3xl overflow-hidden shadow-[0_40px_100px_rgba(0,0,0,0.4)] flex-shrink-0 animate-float">
+              <img src={currentBook.cover} className="w-full h-full object-cover" alt={currentBook.title} />
+            </div>
+
+            {/* Info Column */}
+            <div className="flex-1 text-center md:text-left space-y-8">
+              <div className="space-y-3">
+                <div className="flex flex-wrap justify-center md:justify-start gap-2">
+                  <span className="text-[10px] font-black text-cyan-400 uppercase tracking-[0.4em] mb-2 block">Voxera Original</span>
+                  {currentBook.genre && <span className={`px-3 py-1 rounded-full text-[9px] font-black uppercase tracking-widest border border-white/10 ${currentTheme === Theme.LIGHT ? 'bg-black/5 text-slate-600' : 'bg-white/5 text-slate-400'}`}>{currentBook.genre}</span>}
+                </div>
+                <h1 className={`text-5xl md:text-6xl font-black tracking-tighter leading-none ${currentTheme === Theme.LIGHT ? 'text-slate-900' : 'text-white'}`}>{currentBook.title}</h1>
+                <p className="text-xl font-bold opacity-40 tracking-widest uppercase">{currentBook.author}</p>
+                <div className="flex items-center justify-center md:justify-start space-x-2">
+                  {[1, 2, 3, 4, 5].map(i => (
+                    <svg key={i} className={`w-4 h-4 ${i <= Math.floor(currentBook.rating || 4.5) ? 'text-yellow-400' : 'text-white/10'}`} fill="currentColor" viewBox="0 0 20 20"><path d="M9.049 2.927c.3-.921 1.603-.921 1.902 0l1.07 3.292a1 1 0 00.95.69h3.462c.969 0 1.371 1.24.588 1.81l-2.8 2.034a1 1 0 00-.364 1.118l1.07 3.292c.3.921-.755 1.688-1.54 1.118l-2.8-2.034a1 1 0 00-1.175 0l-2.8 2.034c-.784.57-1.838-.197-1.539-1.118l1.07-3.292a1 1 0 00-.364-1.118L2.98 8.72c-.783-.57-.38-1.81.588-1.81h3.461a1 1 0 00.951-.69l1.07-3.292z"/></svg>
+                  ))}
+                  <span className="text-xs font-black opacity-30 ml-2">{currentBook.rating || 4.8} / 5.0</span>
+                </div>
+              </div>
+
+              {/* Metadata Row */}
+              <div className="flex flex-wrap items-center justify-center md:justify-start gap-8 opacity-60">
+                <div className="flex flex-col">
+                  <span className="text-[10px] font-black uppercase tracking-widest mb-1">Duration</span>
+                  <span className="font-bold">{currentBook.duration || '4h 15m'}</span>
+                </div>
+                <div className="flex flex-col">
+                  <span className="text-[10px] font-black uppercase tracking-widest mb-1">Length</span>
+                  <span className="font-bold">{currentBook.pages || 208} pages</span>
+                </div>
+                <div className="flex flex-col">
+                  <span className="text-[10px] font-black uppercase tracking-widest mb-1">Language</span>
+                  <span className="font-bold">{currentBook.language || 'English'}</span>
+                </div>
+                <div className="flex flex-col">
+                  <span className="text-[10px] font-black uppercase tracking-widest mb-1">Year</span>
+                  <span className="font-bold">{currentBook.year || 1988}</span>
+                </div>
+              </div>
+
+              {/* Action Buttons */}
+              <div className="flex flex-col sm:flex-row gap-4 pt-4">
+                <button 
+                  onClick={() => { setStep(OnboardingStep.READER); setCurrentVoice(VoiceType.AUTHOR); startPlayback(VoiceType.AUTHOR); }}
+                  className="flex-1 py-7 bg-cyan-500 text-black rounded-[2.5rem] font-black text-xl shadow-[0_20px_60px_rgba(34,211,238,0.4)] uppercase tracking-[0.4em] active:scale-95 transition-all flex items-center justify-center space-x-4"
+                >
+                  <svg className="w-6 h-6" fill="currentColor" viewBox="0 0 20 20"><path fillRule="evenodd" d="M10 18a8 8 0 100-16 8 8 0 000 16zM9.555 7.168A1 1 0 008 8v4a1 1 0 001.555.832l3-2a1 1 0 000-1.664l-3-2z" clipRule="evenodd"/></svg>
+                  <span>{owned ? 'Start Session' : 'Preview Now'}</span>
+                </button>
+                {!owned && (
+                  <button 
+                    onClick={handlePurchase}
+                    className={`flex-1 py-7 glass-panel rounded-[2.5rem] font-black text-xl border-white/20 uppercase tracking-[0.4em] active:scale-95 transition-all ${currentTheme === Theme.LIGHT ? 'text-slate-900' : 'text-white'}`}
+                  >
+                    Unlock Narrative
+                  </button>
+                )}
+              </div>
+            </div>
           </div>
+
+          {/* Detailed Sections */}
+          <div className="grid grid-cols-1 md:grid-cols-3 gap-12 pt-8">
+            <div className="md:col-span-2 space-y-12">
+              <section className="space-y-6">
+                <h3 className={`text-xl font-black uppercase tracking-[0.3em] opacity-40`}>Synopsis</h3>
+                <p className={`${currentTheme === Theme.LIGHT ? 'text-slate-700' : 'text-slate-400'} leading-relaxed font-medium text-lg font-serif`}>
+                  {currentBook.description}
+                </p>
+              </section>
+
+              <section className="space-y-6">
+                <h3 className={`text-xl font-black uppercase tracking-[0.3em] opacity-40`}>Identity Cloning</h3>
+                <div className={`p-8 glass-panel rounded-[2.5rem] space-y-6 border-white/5 ${currentTheme === Theme.LIGHT ? '!bg-white/50' : ''}`}>
+                  <p className="text-sm opacity-60 leading-relaxed font-medium">Use our proprietary Glasphonic Identity engine to clone your own voice or any verified neural signature to experience this narrative.</p>
+                  <button 
+                    onClick={() => { 
+                      if (user.isGuest) setStep(OnboardingStep.AUTH);
+                      else setStep(OnboardingStep.INTERCEPT);
+                    }}
+                    className={`w-full py-5 bg-white/5 border border-white/10 rounded-2xl font-black text-xs uppercase tracking-[0.4em] hover:bg-white/10 transition-all ${currentTheme === Theme.LIGHT ? 'text-slate-900' : 'text-white'}`}
+                  >
+                    Deploy Neural Clone
+                  </button>
+                </div>
+              </section>
+            </div>
+
+            <div className="space-y-12">
+              <section className="space-y-6">
+                <h3 className={`text-xl font-black uppercase tracking-[0.3em] opacity-40`}>The Creator</h3>
+                <div className="flex items-center space-x-4">
+                  <div className="w-16 h-16 rounded-full bg-cyan-500/10 flex items-center justify-center border border-cyan-500/20">
+                    <svg className="w-8 h-8 text-cyan-400" fill="none" stroke="currentColor" viewBox="0 0 24 24"><path strokeLinecap="round" strokeLinejoin="round" strokeWidth="2" d="M16 7a4 4 0 11-8 0 4 4 0 018 0zM12 14a7 7 0 00-7 7h14a7 7 0 00-7-7z"/></svg>
+                  </div>
+                  <div>
+                    <p className={`font-black text-lg ${currentTheme === Theme.LIGHT ? 'text-slate-900' : 'text-white'}`}>{currentBook.author}</p>
+                    <p className="text-[10px] font-black uppercase tracking-widest opacity-40">Original Narrative</p>
+                  </div>
+                </div>
+                <p className="text-xs opacity-50 leading-loose italic">{currentBook.authorBio || 'A masterful storyteller whose works have captured the human spirit for generations.'}</p>
+              </section>
+
+              <section className="space-y-6">
+                <h3 className={`text-xl font-black uppercase tracking-[0.3em] opacity-40`}>Identity Flow</h3>
+                <div className="space-y-4">
+                  <div className="flex items-center justify-between text-xs font-black uppercase tracking-widest">
+                    <span className="opacity-30">Pacing</span>
+                    <span className="text-cyan-400">Adaptive</span>
+                  </div>
+                  <div className="h-1.5 w-full bg-white/5 rounded-full overflow-hidden">
+                    <div className="h-full bg-cyan-400 w-[85%] rounded-full shadow-[0_0_10px_rgba(34,211,238,0.5)]"></div>
+                  </div>
+                  <div className="flex items-center justify-between text-xs font-black uppercase tracking-widest">
+                    <span className="opacity-30">Clarity</span>
+                    <span className="text-violet-400">HD-98</span>
+                  </div>
+                  <div className="h-1.5 w-full bg-white/5 rounded-full overflow-hidden">
+                    <div className="h-full bg-violet-400 w-[98%] rounded-full shadow-[0_0_10px_rgba(167,139,250,0.5)]"></div>
+                  </div>
+                </div>
+              </section>
+            </div>
+          </div>
+
+          <section className="pt-12 space-y-8">
+             <h3 className={`text-xl font-black uppercase tracking-[0.3em] opacity-40`}>Related Narratives</h3>
+             <div className="flex space-x-6 overflow-x-auto pb-8 scrollbar-hide">
+               {MOCK_BOOKS.filter(b => b.id !== currentBook.id).map(book => (
+                 <div key={book.id} onClick={() => { setCurrentBook(book); window.scrollTo({ top: 0, behavior: 'smooth' }); }} className="w-32 flex-shrink-0 space-y-3 cursor-pointer group">
+                   <div className="aspect-[2/3] rounded-2xl overflow-hidden shadow-lg group-hover:scale-105 transition-transform duration-500">
+                     <img src={book.cover} className="w-full h-full object-cover" alt={book.title} />
+                   </div>
+                   <p className="text-[10px] font-black uppercase tracking-widest truncate opacity-60">{book.title}</p>
+                 </div>
+               ))}
+             </div>
+          </section>
         </div>
       </div>
     );
@@ -537,27 +881,6 @@ const App: React.FC = () => {
         <div className="h-96 md:h-80"></div>
       </main>
 
-      <div className={`fixed inset-0 z-[110] transition-all duration-500 ${isPrefsOpen ? 'opacity-100 pointer-events-auto' : 'opacity-0 pointer-events-none'}`}>
-        <div className="absolute inset-0 bg-black/30 backdrop-blur-sm" onClick={() => setIsPrefsOpen(false)}></div>
-        <div className={`absolute bottom-0 left-0 right-0 glass-panel rounded-t-[2.5rem] p-8 border-t border-white/5 transition-transform duration-500 ease-[cubic-bezier(0.23,1,0.32,1)] max-h-[35vh] flex flex-col ${isPrefsOpen ? 'translate-y-0' : 'translate-y-full'} ${currentTheme === Theme.LIGHT ? '!bg-[#FAF9F7]/95 !border-black/5 text-slate-900' : '!bg-black/90 text-white'}`}>
-          <div className={`w-12 h-1.5 rounded-full mx-auto mb-6 ${currentTheme === Theme.LIGHT ? 'bg-slate-300' : 'bg-white/10'}`}></div>
-          <div className="max-w-md mx-auto w-full space-y-8">
-            <h3 className={`text-center text-sm font-bold uppercase tracking-[0.3em] opacity-40`}>Reading Preferences</h3>
-            <div className="space-y-4">
-              <p className="text-[10px] font-black uppercase tracking-widest opacity-60">Theme</p>
-              <div className={`flex p-1 rounded-2xl ${currentTheme === Theme.LIGHT ? 'bg-black/5' : 'bg-white/5'}`}>
-                <button onClick={() => { setCurrentTheme(Theme.DARK); setIsPrefsOpen(false); }} className={`flex-1 py-3 rounded-xl flex items-center justify-center space-x-2 transition-all ${currentTheme === Theme.DARK ? 'bg-slate-900 text-white shadow-xl' : 'opacity-40 hover:opacity-100'}`}>
-                  <span className="text-xl">🌙</span><span className="text-xs font-black uppercase tracking-wider">Dark</span>
-                </button>
-                <button onClick={() => { setCurrentTheme(Theme.LIGHT); setIsPrefsOpen(false); }} className={`flex-1 py-3 rounded-xl flex items-center justify-center space-x-2 transition-all ${currentTheme === Theme.LIGHT ? 'bg-white text-slate-900 shadow-xl' : 'opacity-40 hover:opacity-100'}`}>
-                  <span className="text-xl">☀️</span><span className="text-xs font-black uppercase tracking-wider">Light</span>
-                </button>
-              </div>
-            </div>
-          </div>
-        </div>
-      </div>
-
       <div onClick={(e) => e.stopPropagation()} className={`fixed bottom-8 md:bottom-12 left-1/2 -translate-x-1/2 z-50 transition-all duration-700 ease-[cubic-bezier(0.23,1,0.32,1)] ${isControlsVisible ? 'translate-y-0 opacity-100 scale-100' : 'translate-y-64 opacity-0 scale-90'}`}>
         <div className={`glass-panel h-auto md:h-32 px-6 md:px-14 py-6 md:py-0 rounded-[3rem] md:rounded-full flex flex-col md:flex-row items-center justify-center space-y-6 md:space-y-0 md:space-x-12 backdrop-blur-3xl w-[calc(100vw-3rem)] md:w-auto md:min-w-[720px] ${currentTheme === Theme.LIGHT ? '!bg-[#FFF9F0]/60 !border-black/5' : ''}`}>
           <div className="flex items-center justify-between w-full md:w-auto md:space-x-12">
@@ -576,7 +899,7 @@ const App: React.FC = () => {
               </button>
             </div>
             <button onClick={handlePlayClick} className={`flex-shrink-0 w-20 h-20 md:w-24 md:h-24 rounded-full flex items-center justify-center transition-all active:scale-90 hover:scale-105 order-2 md:order-none ${currentVoice === VoiceType.AUTHOR ? 'bg-cyan-500 text-black shadow-cyan-500/40' : 'bg-violet-600 text-white shadow-violet-600/40'}`}>
-              {isPlaying ? <svg className="w-10 h-10 md:w-12 md:h-12" fill="currentColor" viewBox="0 0 20 20"><path fillRule="evenodd" d="M18 10a8 8 0 11-16 0 8 8 0 0116 0zM7 8a1 1 0 012 0v4a1 1 0 11-2 0V8zm5-1a1 1 0 01-1 1v4a1 1 0 102 0V8a1 1 0 00-1-1z" clipRule="evenodd"/></svg> : <svg className="w-10 h-10 md:w-12 md:h-12" fill="currentColor" viewBox="0 0 20 20"><path fillRule="evenodd" d="M10 18a8 8 0 100-16 8 8 0 000 16zM9.555 7.168A1 1 0 008 8v4a1 1 0 001.555.832l3-2a1 1 0 000-1.664l-3-2z" clipRule="evenodd"/></svg>}
+              {isPlaying ? <svg className="w-10 h-10 md:w-12 md:h-12" fill="currentColor" viewBox="0 0 20 20"><path fillRule="evenodd" d="M18 10a8 8 0 11-16 0 8 8 0 0116 0zM7 8a1 1 0 012 0v4a1 1 0 11-2 0V8zm5-1a1 1 0 00-1 1v4a1 1 0 102 0V8a1 1 0 00-1-1z" clipRule="evenodd"/></svg> : <svg className="w-10 h-10 md:w-12 md:h-12" fill="currentColor" viewBox="0 0 20 20"><path fillRule="evenodd" d="M10 18a8 8 0 100-16 8 8 0 000 16zM9.555 7.168A1 1 0 008 8v4a1 1 0 001.555.832l3-2a1 1 0 000-1.664l-3-2z" clipRule="evenodd"/></svg>}
             </button>
             <button onClick={() => { setIsExpanded(true); isManuallyRevealed && revealControls(); }} className={`p-4 md:p-5 rounded-full hover:bg-black/5 transition-colors order-3 md:order-none opacity-40 hover:opacity-100`}>
               <svg className="w-8 h-8 md:w-10 md:h-10" fill="none" stroke="currentColor" viewBox="0 0 24 24"><path strokeLinecap="round" strokeLinejoin="round" strokeWidth="2.5" d="M5 12h.01M12 12h.01M19 12h.01M6 12a1 1 0 11-2 0 1 1 0 012 0zm7 0a1 1 0 11-2 0 1 1 0 012 0zm7 0a1 1 0 11-2 0 1 1 0 012 0z"/></svg>
@@ -623,7 +946,7 @@ const App: React.FC = () => {
         <h1 className={`text-6xl font-black tracking-tighter ${currentTheme === Theme.LIGHT ? 'text-slate-900' : 'text-white'}`}>Your voice, <span className="text-cyan-400">their words.</span></h1>
         <p className={`text-xl max-w-lg mx-auto ${currentTheme === Theme.LIGHT ? 'text-slate-600' : 'text-slate-400'}`}>Experience literature like never before. Clone your voice and have it read your favorite books back to you.</p>
       </div>
-      <div className="flex flex-col space-y-4 w-full max-w-xs">
+      <div className="flex flex-col space-y-4 w-full max-sm">
         <button 
           onClick={() => setStep(OnboardingStep.TEASER)}
           className="px-12 py-6 bg-cyan-500 text-black rounded-full font-black text-xl hover:scale-105 active:scale-95 transition-all shadow-2xl shadow-cyan-500/20"
@@ -649,40 +972,77 @@ const App: React.FC = () => {
         <h2 className={`text-4xl font-black tracking-tight ${currentTheme === Theme.LIGHT ? 'text-slate-900' : 'text-white'}`}>Identity Synthesis</h2>
         <p className="text-slate-500 uppercase tracking-[0.4em] text-[10px] font-black">Powered by Gemini Ultra</p>
       </div>
-      <p className={`max-w-sm ${currentTheme === Theme.LIGHT ? 'text-slate-600' : 'text-slate-400'}`}>We need a short sample of your voice to create your unique acoustic fingerprint. This process is secure and happens entirely on-device.</p>
+      <p className={`max-sm ${currentTheme === Theme.LIGHT ? 'text-slate-600' : 'text-slate-400'}`}>We need a short sample of your voice to create your unique acoustic fingerprint. This process is secure and happens entirely on-device.</p>
       <button 
-        onClick={() => setStep(OnboardingStep.AUTH)}
-        className="w-full max-w-xs py-5 bg-violet-600 text-white rounded-2xl font-black text-lg shadow-xl shadow-violet-600/20 active:scale-95 transition-all"
+        onClick={() => {
+          if (user.isGuest) setStep(OnboardingStep.AUTH);
+          else setStep(OnboardingStep.CAPTURE);
+        }}
+        className="w-full max-sm py-5 bg-violet-600 text-white rounded-2xl font-black text-lg shadow-xl shadow-violet-600/20 active:scale-95 transition-all"
       >
         Continue to Capture
       </button>
     </div>
   );
 
-  const renderAuth = () => (
-    <div className={`min-h-screen flex flex-col items-center justify-center px-8 space-y-10 animate-in fade-in duration-700 ${currentTheme === Theme.LIGHT ? 'bg-[#FAF9F7]' : 'bg-[#020617]'}`}>
-      <div className="w-full max-w-md space-y-8">
-        <div className="space-y-2">
-          <h2 className={`text-4xl font-black tracking-tighter ${currentTheme === Theme.LIGHT ? 'text-slate-900' : 'text-white'}`}>Identity Vault</h2>
-          <p className="text-xs text-slate-500 uppercase tracking-widest font-black">Authentication Required</p>
+  const renderAuth = () => {
+    const handleLogin = () => {
+      if (!emailInput || !passwordInput) return alert("Please fill in all fields.");
+      setUser({ id: 'user_456', email: emailInput, role: UserRole.READER, isGuest: false });
+      setStep(OnboardingStep.LIBRARY);
+    };
+
+    return (
+      <div className={`min-h-screen flex flex-col items-center justify-center px-8 space-y-10 animate-in fade-in duration-700 ${currentTheme === Theme.LIGHT ? 'bg-[#FAF9F7]' : 'bg-[#020617]'}`}>
+        <div className="w-full max-w-md space-y-8">
+          <header className="flex items-center justify-between mb-8">
+            <button onClick={() => setStep(OnboardingStep.LIBRARY)} className={`p-4 rounded-full glass-panel !bg-black/5 hover:!bg-black/10 transition-glass ${currentTheme === Theme.LIGHT ? 'text-slate-800' : 'text-white'}`}>
+              <svg className="w-6 h-6" fill="none" stroke="currentColor" viewBox="0 0 24 24" strokeWidth="2.5"><path strokeLinecap="round" strokeLinejoin="round" d="M15 19l-7-7 7-7" /></svg>
+            </button>
+            <h2 className={`text-xl font-black uppercase tracking-[0.3em] opacity-40`}>Sign In</h2>
+            <div className="w-14"></div>
+          </header>
+          
+          <div className="space-y-2">
+            <h2 className={`text-4xl font-black tracking-tighter ${currentTheme === Theme.LIGHT ? 'text-slate-900' : 'text-white'}`}>Identity Vault</h2>
+            <p className="text-xs text-slate-500 uppercase tracking-widest font-black">Secure Access Required</p>
+          </div>
+          <div className="space-y-4">
+            <input 
+              type="email" 
+              placeholder="Email Address" 
+              value={emailInput}
+              onChange={(e) => setEmailInput(e.target.value)}
+              className={`w-full bg-white/5 border border-white/10 rounded-2xl py-4 px-6 focus:ring-2 focus:ring-cyan-500 outline-none transition-all ${currentTheme === Theme.LIGHT ? 'bg-black/5 border-black/5 text-slate-900' : 'text-white'}`} 
+            />
+            <input 
+              type="password" 
+              placeholder="Password" 
+              value={passwordInput}
+              onChange={(e) => setPasswordInput(e.target.value)}
+              className={`w-full bg-white/5 border border-white/10 rounded-2xl py-4 px-6 focus:ring-2 focus:ring-cyan-500 outline-none transition-all ${currentTheme === Theme.LIGHT ? 'bg-black/5 border-black/5 text-slate-900' : 'text-white'}`} 
+            />
+          </div>
+          <button 
+            onClick={handleLogin}
+            className="w-full py-5 bg-cyan-500 text-black rounded-2xl font-black text-lg active:scale-95 transition-all"
+          >
+            Create Identity
+          </button>
+          <p className="text-center text-xs opacity-40">By continuing, you agree to our Terms of Identity Synthesis.</p>
         </div>
-        <div className="space-y-4">
-          <input type="email" placeholder="Email Address" className={`w-full bg-white/5 border border-white/10 rounded-2xl py-4 px-6 focus:ring-2 focus:ring-cyan-500 outline-none transition-all ${currentTheme === Theme.LIGHT ? 'bg-black/5 border-black/5 text-slate-900' : 'text-white'}`} />
-          <input type="password" placeholder="Password" className={`w-full bg-white/5 border border-white/10 rounded-2xl py-4 px-6 focus:ring-2 focus:ring-cyan-500 outline-none transition-all ${currentTheme === Theme.LIGHT ? 'bg-black/5 border-black/5 text-slate-900' : 'text-white'}`} />
-        </div>
-        <button 
-          onClick={() => setStep(OnboardingStep.CAPTURE)}
-          className="w-full py-5 bg-cyan-500 text-black rounded-2xl font-black text-lg active:scale-95 transition-all"
-        >
-          Create Identity
-        </button>
       </div>
-    </div>
-  );
+    );
+  };
 
   const renderCapture = () => (
     <div className={`min-h-screen flex items-center justify-center px-6 ${currentTheme === Theme.LIGHT ? 'bg-[#FAF9F7]' : 'bg-[#020617]'}`}>
       <div className="w-full max-w-xl">
+        <header className="flex items-center justify-between mb-8 absolute top-8 left-6 right-6">
+          <button onClick={() => setStep(OnboardingStep.TEASER)} className={`p-4 rounded-full glass-panel !bg-black/5 hover:!bg-black/10 transition-glass ${currentTheme === Theme.LIGHT ? 'text-slate-800' : 'text-white'}`}>
+            <svg className="w-6 h-6" fill="none" stroke="currentColor" viewBox="0 0 24 24" strokeWidth="2.5"><path strokeLinecap="round" strokeLinejoin="round" d="M15 19l-7-7 7-7" /></svg>
+          </button>
+        </header>
         <VoiceRecorder 
           targetText={CLONE_TARGET_TEXT}
           onRecordingComplete={(blob) => {
@@ -738,6 +1098,8 @@ const App: React.FC = () => {
   return (
     <div className={`min-h-screen selection:bg-cyan-500/40 selection:text-cyan-100 transition-colors duration-400`}>
       {step === OnboardingStep.LIBRARY && renderLibrary()}
+      {step === OnboardingStep.BOOK_ENTRY_GATE && renderBookEntryGate()}
+      {step === OnboardingStep.PROFILE && renderProfile()}
       {step === OnboardingStep.BOOK_DETAIL && renderBookDetail()}
       {step === OnboardingStep.INTERCEPT && renderIntercept()}
       {step === OnboardingStep.TEASER && renderTeaser()}
@@ -745,6 +1107,69 @@ const App: React.FC = () => {
       {step === OnboardingStep.CAPTURE && renderCapture()}
       {step === OnboardingStep.PREVIEW && renderPreview()}
       {step === OnboardingStep.READER && renderReader()}
+
+      {/* Global Reading Preferences Bottom Sheet */}
+      <div className={`fixed inset-0 z-[110] transition-all duration-500 ${isPrefsOpen ? 'opacity-100 pointer-events-auto' : 'opacity-0 pointer-events-none'}`}>
+        <div className="absolute inset-0 bg-black/30 backdrop-blur-sm" onClick={() => setIsPrefsOpen(false)}></div>
+        <div className={`absolute bottom-0 left-0 right-0 glass-panel rounded-t-[2.5rem] p-8 border-t border-white/5 transition-transform duration-500 ease-[cubic-bezier(0.23,1,0.32,1)] max-h-[35vh] flex flex-col ${isPrefsOpen ? 'translate-y-0' : 'translate-y-full'} ${currentTheme === Theme.LIGHT ? '!bg-[#FAF9F7]/95 !border-black/5 text-slate-900' : '!bg-black/90 text-white'}`}>
+          <div className={`w-12 h-1.5 rounded-full mx-auto mb-6 ${currentTheme === Theme.LIGHT ? 'bg-slate-300' : 'bg-white/10'}`}></div>
+          <div className="max-w-md mx-auto w-full space-y-8">
+            <h3 className={`text-center text-sm font-bold uppercase tracking-[0.3em] opacity-40`}>Reading Preferences</h3>
+            <div className="space-y-4">
+              <p className="text-[10px] font-black uppercase tracking-widest opacity-60">Theme</p>
+              <div className={`flex p-1 rounded-2xl ${currentTheme === Theme.LIGHT ? 'bg-black/5' : 'bg-white/5'}`}>
+                <button onClick={() => { setCurrentTheme(Theme.DARK); setIsPrefsOpen(false); }} className={`flex-1 py-3 rounded-xl flex items-center justify-center space-x-2 transition-all ${currentTheme === Theme.DARK ? 'bg-slate-900 text-white shadow-xl' : 'opacity-40 hover:opacity-100'}`}>
+                  <span className="text-xl">🌙</span><span className="text-xs font-black uppercase tracking-wider">Dark</span>
+                </button>
+                <button onClick={() => { setCurrentTheme(Theme.LIGHT); setIsPrefsOpen(false); }} className={`flex-1 py-3 rounded-xl flex items-center justify-center space-x-2 transition-all ${currentTheme === Theme.LIGHT ? 'bg-white text-slate-900 shadow-xl' : 'opacity-40 hover:opacity-100'}`}>
+                  <span className="text-xl">☀️</span><span className="text-xs font-black uppercase tracking-wider">Light</span>
+                </button>
+              </div>
+            </div>
+          </div>
+        </div>
+      </div>
+
+      {/* Global Unlock / Purchase Bottom Sheet */}
+      <div className={`fixed inset-0 z-[120] transition-all duration-500 ${isUnlockModalOpen ? 'opacity-100 pointer-events-auto' : 'opacity-0 pointer-events-none'}`}>
+        <div className="absolute inset-0 bg-black/40 backdrop-blur-md" onClick={() => setIsUnlockModalOpen(false)}></div>
+        <div className={`absolute bottom-0 left-0 right-0 glass-panel rounded-t-[3rem] p-10 border-t border-white/5 transition-transform duration-500 ease-[cubic-bezier(0.23,1,0.32,1)] flex flex-col ${isUnlockModalOpen ? 'translate-y-0' : 'translate-y-full'} ${currentTheme === Theme.LIGHT ? '!bg-[#FFF9F0]/95 !border-black/5 text-slate-900' : '!bg-black/90 text-white'}`}>
+          <div className={`w-12 h-1.5 rounded-full mx-auto mb-8 ${currentTheme === Theme.LIGHT ? 'bg-slate-300' : 'bg-white/10'}`}></div>
+          <div className="max-w-lg mx-auto w-full text-center space-y-10 pb-6">
+            <div className="space-y-3">
+               <span className="text-[10px] font-black text-cyan-400 uppercase tracking-[0.5em]">Preview Session Paused</span>
+               <h2 className="text-4xl font-black tracking-tighter leading-tight">Unlock Full Narrative Access</h2>
+               <p className="text-sm opacity-60 leading-relaxed max-w-sm mx-auto">You've reached the limit of your preview session for <span className="font-bold">{currentBook?.title}</span>. Unlock full access to continue your immersive reading experience.</p>
+            </div>
+            
+            <div className={`p-6 rounded-3xl space-y-4 border ${currentTheme === Theme.LIGHT ? 'bg-black/5 border-black/5' : 'bg-white/5 border-white/10'}`}>
+              <div className="flex items-center justify-between text-xs font-black uppercase tracking-widest">
+                 <span className="opacity-40">Narrative Identity</span>
+                 <span className="text-cyan-400">Unlimited</span>
+              </div>
+              <div className="flex items-center justify-between text-xs font-black uppercase tracking-widest">
+                 <span className="opacity-40">Read-Along Flow</span>
+                 <span className="text-violet-400">Enabled</span>
+              </div>
+            </div>
+
+            <div className="flex flex-col space-y-4">
+              <button 
+                onClick={handlePurchase}
+                className="w-full py-6 bg-cyan-500 text-black rounded-[2rem] font-black text-xl shadow-2xl shadow-cyan-500/20 uppercase tracking-[0.3em] active:scale-95 transition-all"
+              >
+                Unlock Book
+              </button>
+              <button 
+                onClick={() => { setIsUnlockModalOpen(false); setStep(OnboardingStep.LIBRARY); }}
+                className="text-xs font-black uppercase tracking-[0.4em] opacity-40 hover:opacity-100 transition-opacity"
+              >
+                Return to Library
+              </button>
+            </div>
+          </div>
+        </div>
+      </div>
     </div>
   );
 };

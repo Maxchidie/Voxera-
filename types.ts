@@ -1,13 +1,28 @@
 
 export enum OnboardingStep {
   LIBRARY = 'LIBRARY',
+  BOOK_ENTRY_GATE = 'BOOK_ENTRY_GATE',
   BOOK_DETAIL = 'BOOK_DETAIL',
   INTERCEPT = 'INTERCEPT', // Landing/Marketing
   TEASER = 'TEASER',
-  AUTH = 'AUTH',
+  AUTH = 'AUTH', // Login
+  SIGNUP = 'SIGNUP',
   CAPTURE = 'CAPTURE',
   PREVIEW = 'PREVIEW',
-  READER = 'READER'
+  READER = 'READER',
+  PROFILE = 'PROFILE'
+}
+
+export enum UserRole {
+  READER = 'READER',
+  AUTHOR = 'AUTHOR'
+}
+
+export interface User {
+  id: string;
+  email: string;
+  role: UserRole;
+  isGuest: boolean;
 }
 
 export enum VoiceType {
@@ -30,6 +45,14 @@ export interface Book {
   genre?: string;
   progress?: number;
   isVoiceEnabled?: boolean;
+  // Metadata for Detail Page
+  duration?: string;
+  pages?: number;
+  language?: string;
+  year?: number;
+  authorBio?: string;
+  rating?: number;
+  isOwned?: boolean;
 }
 
 export interface ScoreResult {
